@@ -1,482 +1,543 @@
 'use strict';
 const T = window.__TAURI__;
-const pickFile = T.dialog.open;
-const $ = (s) => document.querySelector(s);
-
-const invoke = async (cmd, args) => {
-  const r = await T.core.invoke(cmd, args);
-  if (cmd === 'get_status' && r && !(r.duration > 0)) {
-    const t = curTrack();
-    if (t && t.duration > 0) r.duration = t.duration;
-  }
-  return r;
-};
-
+const inv = (c, a) => T.core.invoke(c, a);
+const $ = (s, r = document) => r.querySelector(s);
+const BS = String.fromCharCode(92);
+const NL = String.fromCharCode(10);
+const CR = String.fromCharCode(13);
 const UNK = 'Неизвестный исполнитель';
-const DEF = { accent: '#4fd1c5', shuffle: false, repeat: 'off', volume: 0.8, fx: true, tray: false, eq: [0, 0, 0] };
-const PAL = [['#4fd1c5', '#ff8a73'], ['#ff7a6b', '#ffb347'], ['#8b7bff', '#4fd1c5'], ['#ffb347', '#ff6b9d'], ['#4aa8ff', '#8b7bff']];
-const S = { tracks: [], playlists: [], folders: [], history: [], plays: {}, listen: {}, hours: new Array(24).fill(0), days: {}, likes: [], shist: [], coverUrl: {}, settings: { ...DEF } };
+const GR = {
+  lib: 'linear-gradient(90deg,#34e8b0,#2a9df4 55%,#7b52e0)',
+  playlist: 'linear-gradient(90deg,#27e0b3,#2a9df4 55%,#6b4fd6)',
+  album: 'linear-gradient(90deg,#ffb36b,#ff5f8f 55%,#9a5bff)',
+  likes: 'linear-gradient(90deg,#ff8ac0,#ff4d6d 60%,#ffb36b)',
+};
+const PRESETS = { 'Плоский': [0, 0, 0], 'Бас+': [6, 0, -1], 'Вокал': [-2, 4, 2], 'Яркий': [-1, 1, 6] };
+
+const S = {
+  tracks: [], folders: [], playlists: [], likes: [], plays: {}, history: [], coverUrl: {},
+  settings: { volume: 0.8, shuffle: false, repeat: 'off', eq: [0, 0, 0], tray: false },
+};
+const P = { queue: [], i: -1, playing: false, pos: 0, dur: 0, ended: false, drag: false, from: '' };
+const ui = {};
+const dw = { bt: null, n: -1 };
 let view = { name: 'home' };
-let queue = [];
-let index = -1;
-let playing = false;
-let dragging = false;
-let ended = false;
-let lastPos = 0;
-let lastDur = 0;
-let libTab = 'all';
-let libFilter = '';
-let sq = '';
 let tcache = null;
+let query = '';
+let libTab = 'tracks';
+let libFilter = '';
+let bgPath = null;
+let bgSet = false;
+let remain = false;
 
 const tmap = () => tcache || (tcache = new Map(S.tracks.map((t) => [t.path, t])));
 const setTracks = (l) => { S.tracks = l; tcache = null; };
-const curPath = () => queue[index];
-const curTrack = () => { const p = queue[index]; return p ? tmap().get(p) : null; };
+const curPath = () => P.queue[P.i];
+const cur = () => { const p = curPath(); return p ? tmap().get(p) : null; };
 const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-const fmtDur = (s) => { s = Math.floor(s); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); return h ? h + ' ч ' + m + ' мин' : m + ' мин'; };
-const baseName = (p) => p.split(String.fromCharCode(92)).join('/').split('/').pop();
-const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const cmp = (a, b) => (a.artist + a.album + a.title).localeCompare(b.artist + b.album + b.title);
+const hm = (s) => { s = Math.floor(s || 0); const hh = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); return hh ? hh + ' ч ' + m + ' мин' : m + ' мин'; };
+const base = (p) => p.split(BS).join('/').split('/').pop();
+const NRE = new RegExp('[^' + BS + 'p{L}' + BS + 'p{N}]+', 'gu');
+const norm = (s) => String(s || '').toLowerCase().replace(NRE, ' ').trim();
+const plural = (n) => { const a = n % 100; const b = n % 10; return a > 10 && a < 20 ? 'треков' : b === 1 ? 'трек' : b > 1 && b < 5 ? 'трека' : 'треков'; };
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const shuffled = (arr) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const save = () => invoke('save_state', { json: JSON.stringify(S) });
-let _st;
-const saveSoon = () => { clearTimeout(_st); _st = setTimeout(save, 1200); };
-let _tt;
-function notice(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(_tt); _tt = setTimeout(() => e.classList.remove('show'), 3500); }
+const sum = (list) => list.reduce((s, t) => s + (t.duration || 0), 0);
 
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  if (props) {
+    for (const k in props) {
+      const v = props[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'style') Object.assign(e.style, v);
+      else if (k === 'html') e.innerHTML = v;
+      else if (k.startsWith('on')) e[k] = v;
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+  }
+  for (const c of kids.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+
+const TX = (t, size) => '<text x="12" y="15.6" font-size="' + size + '" text-anchor="middle" fill="currentColor" stroke="none" font-weight="800">' + t + '</text>';
 const IC = {
-  home: '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
-  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
-  library: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-  echo: '<path d="M3 12h3l2-6 4 12 3-9 2 3h4"/>',
-  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
-  heart: '<path d="M12 20.5s-8-4.9-8-11A4.7 4.7 0 0 1 12 7a4.7 4.7 0 0 1 8 2.5c0 6.1-8 11-8 11z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/>',
+  disc: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.4"/>',
+  deck: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.6"/><circle cx="12" cy="12" r="4.6"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/>',
+  note: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.6"/><path d="M10.5 16.6V8.8l4.8-1.2v7.6"/><circle cx="9" cy="16.8" r="1.6"/><circle cx="13.8" cy="15.4" r="1.6"/>',
+  users: '<circle cx="9" cy="8" r="3.2"/><path d="M3 19c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14c2.6.2 5 2 5 5"/>',
+  plist: '<path d="M4 6h10M4 11h10M4 16h6"/><path d="M19 8v8.2a2.4 2.4 0 1 1-1.6-2.3"/>',
+  heart: '<path d="M12 20.4s-8-4.8-8-10.8A4.6 4.6 0 0 1 12 7a4.6 4.6 0 0 1 8 2.6c0 6-8 10.8-8 10.8z"/>',
   play: '<path d="M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.7l-12-7.5A1 1 0 0 0 7 4.5z"/>',
   pause: '<rect x="6" y="4" width="4.5" height="16" rx="1.2"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.2"/>',
   next: '<path d="M5 5v14l10-7z"/><rect x="16" y="5" width="3" height="14" rx="1"/>',
   prev: '<path d="M19 5v14L9 12z"/><rect x="5" y="5" width="3" height="14" rx="1"/>',
   shuffle: '<path d="M3 6h3.5c3.5 0 4 12 8 12H21M3 18h3.5c1.5 0 2.5-2 3.5-4M14 7.5c.8-1 1.7-1.5 2.5-1.5H21M18 3l3 3-3 3M18 15l3 3-3 3"/>',
   repeat: '<path d="M4 11V9a3 3 0 0 1 3-3h13M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H4M7 21l-3-3 3-3"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  fwd: '<path d="M9 5l7 7-7 7"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
-  chevron: '<path d="M9 6l6 6-6 6"/>',
-  import: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  dots: '<circle cx="6" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="18" cy="12" r="1.6" fill="currentColor"/>',
+  send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  queue: '<path d="M4 6h12M4 11h12M4 16h7M16 14l5 3-5 3z"/>',
+  timer: '<circle cx="12" cy="13" r="7"/><path d="M12 9v4l2.5 2M9 3h6"/>',
+  vol: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
+  mute: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9l5 6M22 9l-5 6"/>',
+  ab: TX('A-B', 9),
+  back10: '<path d="M4 12a8 8 0 1 0 3-6.2M4 4v4h4"/>' + TX('10', 7),
+  fwd10: '<path d="M20 12a8 8 0 1 1-3-6.2M20 4v4h-4"/>' + TX('10', 7),
+  eq: '<path d="M5 4v16M12 4v16M19 4v16"/><circle cx="5" cy="14" r="2.2"/><circle cx="12" cy="8" r="2.2"/><circle cx="19" cy="15" r="2.2"/>',
+  pladd: '<path d="M4 6h12M4 11h8M4 16h6M17 13v8M13 17h8"/>',
 };
-const icon = (n, cls) => '<svg viewBox="0 0 24 24" class="ic' + (cls ? ' ' + cls : '') + '">' + IC[n] + '</svg>';
+const ico = (n, f) => '<svg class="i' + (f ? ' f' : '') + '" viewBox="0 0 24 24">' + IC[n] + '</svg>';
+const icon = (n, f) => h('span', { class: 'ic', html: ico(n, f) });
+const ibtn = (n, title, fn, cls, f) => h('button', { class: 'ib ' + (cls || ''), title, 'aria-label': title, onclick: (e) => { e.stopPropagation(); fn(e); }, html: ico(n, f) });
+const pill = (text, fn, ghost) => h('button', { class: 'pill' + (ghost ? ' ghost' : ''), onclick: fn }, text);
+const eqEl = () => h('span', { class: 'eq', html: '<i></i><i></i><i></i><i></i>' });
 
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined && text !== null) e.textContent = text;
-  return e;
-}
-function btn(text, fn, cls) { const b = el('button', cls || 'btn ghost', text); b.onclick = fn; return b; }
-function ibtn(name, fn) { const b = el('button', 'ibtn'); b.innerHTML = icon(name); b.onclick = (e) => { e.stopPropagation(); fn(e); }; return b; }
+const save = () => inv('save_state', { json: JSON.stringify(S) });
+let saveT;
+const later = () => { clearTimeout(saveT); saveT = setTimeout(save, 1000); };
+let toastT;
+function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('show'), 3500); }
 
-const io = new IntersectionObserver((es) => es.forEach((e) => {
-  if (e.isIntersecting) { io.unobserve(e.target); if (e.target._load) e.target._load(); }
-}));
 const covers = new Map();
 let chain = Promise.resolve();
-const onlineCover = (t) => {
-  const p = chain.then(() => invoke('online_cover', { artist: t.artist || '', title: t.title || '', album: t.album || '' }).catch(() => null));
+const online = (t) => {
+  const p = chain.then(() => inv('online_cover', { artist: t.artist || '', title: t.title || '', album: t.album || '' }).catch(() => null));
   chain = p.then(() => new Promise((r) => setTimeout(r, 150)));
   return p;
 };
-async function coverFor(path, node) {
+function coverOf(path) {
   if (!covers.has(path)) {
     covers.set(path, (async () => {
-      let c = await invoke('get_cover', { path }).catch(() => null);
+      let c = await inv('get_cover', { path }).catch(() => null);
       if (!c) {
         c = S.coverUrl[path] || null;
         if (!c) {
           const t = tmap().get(path);
-          if (t) { c = await onlineCover(t); if (c) { S.coverUrl[path] = c; saveSoon(); } }
+          if (t) { c = await online(t); if (c) { S.coverUrl[path] = c; later(); } }
         }
       }
       return c;
     })());
   }
-  const c = await covers.get(path);
-  node.style.backgroundImage = c ? "url('" + c + "')" : '';
+  return covers.get(path);
 }
-function lazyCover(node, path) { node._load = () => coverFor(path, node); io.observe(node); }
-const firstPath = (paths) => paths.find((p) => tmap().has(p));
+async function paint(node, path) {
+  const c = await coverOf(path);
+  node.style.backgroundImage = c ? 'url("' + c + '")' : '';
+}
+const io = new IntersectionObserver((es) => es.forEach((e) => {
+  if (e.isIntersecting) { io.unobserve(e.target); if (e.target._p) e.target._p(); }
+}), { rootMargin: '200px' });
+function lazy(node, path) { if (path) { node._p = () => paint(node, path); io.observe(node); } return node; }
+function setBg(path) {
+  bgSet = true;
+  const b = $('#bg');
+  if (!path) { b.style.backgroundImage = ''; bgPath = null; return; }
+  if (path !== bgPath) { bgPath = path; paint(b, path); }
+}
 
-function artistsList() {
+function artistList() {
   const m = new Map();
   S.tracks.forEach((t) => { const n = t.artist || UNK; if (!m.has(n)) m.set(n, { name: n, tracks: [] }); m.get(n).tracks.push(t); });
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
-function albumsList() {
+function albumList() {
   const m = new Map();
   S.tracks.forEach((t) => { if (!t.album) return; if (!m.has(t.album)) m.set(t.album, { name: t.album, artist: t.artist || '', tracks: [] }); m.get(t.album).tracks.push(t); });
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
-function getCol(kind, id) {
+function col(kind, id) {
   const m = tmap();
-  if (kind === 'likes') { const tr = S.likes.map((p) => m.get(p)).filter(Boolean); return { kind, title: 'Любимые треки', sub: tr.length + ' треков', tracks: tr, label: 'Плейлист' }; }
-  if (kind === 'album') { const a = albumsList().find((x) => x.name === id); return a && { kind, title: a.name, sub: a.artist + ' · ' + a.tracks.length + ' треков', tracks: a.tracks, label: 'Альбом' }; }
-  if (kind === 'artist') { const a = artistsList().find((x) => x.name === id); return a && { kind, title: a.name, sub: a.tracks.length + ' треков', tracks: a.tracks, label: 'Исполнитель', round: true }; }
-  if (kind === 'playlist') { const p = S.playlists.find((x) => x.id === id); if (!p) return null; const tr = p.paths.map((x) => m.get(x)).filter(Boolean); return { kind, title: p.name, sub: tr.length + ' треков', tracks: tr, label: 'Плейлист', pl: p }; }
+  if (kind === 'likes') return { kind, id, label: 'Плейлист', title: 'Любимые треки', tracks: S.likes.map((p) => m.get(p)).filter(Boolean), grad: GR.likes };
+  if (kind === 'album') { const a = albumList().find((x) => x.name === id); return a ? { kind, id, label: 'Альбом', title: a.name, tracks: a.tracks, grad: GR.album } : null; }
+  if (kind === 'artist') { const a = artistList().find((x) => x.name === id); return a ? { kind, id, label: 'Исполнитель', title: a.name, tracks: a.tracks } : null; }
+  if (kind === 'playlist') { const p = S.playlists.find((x) => x.id === id); return p ? { kind, id, label: 'Плейлист', title: p.name, tracks: p.paths.map((x) => m.get(x)).filter(Boolean), pl: p, grad: GR.playlist } : null; }
   return null;
 }
 
-function go(name) { view = { name }; render(); }
-function openCol(kind, id) { view = { name: 'col', kind, id }; render(); }
+const tabs = [];
+let activeKey = '';
+let hist = [];
+let hpos = -1;
+let navigating = false;
+const keyOf = (v) => (v.name === 'col' ? 'col:' + v.kind + ':' + v.id : v.name);
+function show(v) { view = v; render(); }
+const openCol = (kind, id) => show({ name: 'col', kind, id });
 
-function render() {
-  const root = { home: 'home', search: 'search', library: 'library', col: 'library', echo: 'echo', settings: 'settings' }[view.name] || '';
-  document.querySelectorAll('.rbtn').forEach((b) => b.classList.toggle('on', b.dataset.v === root));
-  const c = $('#view');
-  c.innerHTML = '';
-  c.classList.remove('fade');
-  void c.offsetWidth;
-  c.classList.add('fade');
-  c.scrollTop = 0;
-  ({ home: rHome, search: rSearch, library: rLibrary, col: rCol, now: rNow, echo: rEcho, settings: rSettings }[view.name])(c);
+function meta(v) {
+  if (v.name === 'col') {
+    const k = col(v.kind, v.id);
+    const map = { artist: ['ИСПОЛНИТЕЛЬ', 'users', true], album: ['АЛЬБОМ', 'deck', true], playlist: ['ПЛЕЙЛИСТ', 'plist', false], likes: ['ЛЮБИМЫЕ', 'heart', true] };
+    const m = map[v.kind] || ['РАЗДЕЛ', 'disc', false];
+    return { label: m[0], title: k ? k.title : '...', icon: m[1], up: m[2] };
+  }
+  const P2 = { home: ['РАЗДЕЛ', 'Главная', 'disc'], search: ['РАЗДЕЛ', 'Поиск', 'search'], library: ['РАЗДЕЛ', 'Медиатека', 'deck'], artists: ['РАЗДЕЛ', 'Исполнители', 'mic'], playlists: ['РАЗДЕЛ', 'Плейлисты', 'note'], settings: ['РАЗДЕЛ', 'Настройки', 'eq'] };
+  const p = P2[v.name] || P2.home;
+  return { label: p[0], title: p[1], icon: p[2], up: false };
+}
+function playingIn(v) {
+  const p = curPath();
+  const t = cur();
+  if (!p || !t || v.name !== 'col') return false;
+  if (v.kind === 'artist') return (t.artist || UNK) === v.id;
+  if (v.kind === 'album') return t.album === v.id;
+  if (v.kind === 'likes') return S.likes.includes(p);
+  if (v.kind === 'playlist') { const pl = S.playlists.find((x) => x.id === v.id); return !!pl && pl.paths.includes(p); }
+  return false;
+}
+function closeTab(k) {
+  if (tabs.length <= 1) return;
+  const i = tabs.findIndex((x) => x.key === k);
+  if (i < 0) return;
+  tabs.splice(i, 1);
+  if (k === activeKey) show({ ...tabs[Math.min(i, tabs.length - 1)].view });
+  else drawTabs();
+}
+function drawTabs() {
+  const box = $('#tabs');
+  box.replaceChildren();
+  for (const t of tabs) {
+    const m = meta(t.view);
+    const on = t.key === activeKey;
+    box.append(h('div', { class: 'tab' + (on ? ' on' : ''), title: m.title, onclick: () => { if (!on) show({ ...t.view }); }, onauxclick: (e) => { if (e.button === 1) closeTab(t.key); } },
+      icon(m.icon),
+      h('div', { class: 'tt' }, h('small', null, m.label), h('b', { class: m.up ? 'up' : '' }, m.title)),
+      playingIn(t.view) ? eqEl() : null,
+      h('button', { class: 'tx', title: 'Закрыть вкладку', onclick: (e) => { e.stopPropagation(); closeTab(t.key); }, html: ico('x') }),
+      on ? h('span', { class: 'bar' }) : null));
+  }
+  $('#back').disabled = hpos <= 0;
+  $('#fwd').disabled = hpos >= hist.length - 1;
+  const a = box.querySelector('.tab.on');
+  if (a) a.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function syncTabs() {
+  const k = keyOf(view);
+  for (let i = tabs.length - 1; i >= 0; i--) { const t = tabs[i]; if (t.view.name === 'col' && t.key !== k && !col(t.view.kind, t.view.id)) tabs.splice(i, 1); }
+  let t = tabs.find((x) => x.key === k);
+  if (!t) {
+    const ai = tabs.findIndex((x) => x.key === activeKey);
+    t = { key: k, view: { ...view } };
+    tabs.splice(ai + 1, 0, t);
+    if (tabs.length > 12) { const di = tabs.findIndex((x) => x.key !== k); tabs.splice(di, 1); }
+  } else t.view = { ...view };
+  activeKey = k;
+  if (!navigating && (!hist.length || keyOf(hist[hpos]) !== k)) { hist = hist.slice(0, hpos + 1); hist.push({ ...view }); hpos = hist.length - 1; }
+  drawTabs();
+}
+function navGo(d) {
+  const np = hpos + d;
+  if (np < 0 || np >= hist.length) return;
+  hpos = np;
+  navigating = true;
+  show({ ...hist[np] });
+  navigating = false;
+}
+function railOf(v) {
+  if (v.name !== 'col') return v.name;
+  if (v.kind === 'artist') return 'artists';
+  if (v.kind === 'album') return 'library';
+  return 'playlists';
+}
+function render(keep) {
+  const root = $('#view');
+  const y = root.scrollTop;
+  root.replaceChildren();
+  bgSet = false;
+  const pages = { home: pHome, search: pSearch, library: pLibrary, artists: pArtists, playlists: pPlaylists, col: pCol, settings: pSettings };
+  (pages[view.name] || pHome)(root);
+  if (!bgSet) setBg(curPath());
+  root.scrollTop = keep ? y : 0;
+  document.body.dataset.page = view.name === 'col' ? 'col-' + view.kind : view.name;
+  document.querySelectorAll('.rb').forEach((b) => b.classList.toggle('on', b.dataset.v === railOf(view)));
+  syncTabs();
 }
 
-function topbar(title, sub, actions) {
-  const h = el('div', 'top');
-  const l = el('div');
-  l.append(el('h1', null, title));
-  if (sub) l.append(el('p', 'sub', sub));
-  h.append(l);
-  if (actions && actions.length) { const r = el('div', 'acts'); r.append(...actions); h.append(r); }
-  return h;
+function likeBtn(path) {
+  return h('button', { class: 'ib sm like' + (S.likes.includes(path) ? ' on' : ''), title: 'В любимые', onclick: (e) => { e.stopPropagation(); toggleLike(path); }, html: ico('heart') });
 }
-
 function toggleLike(path) {
   const i = S.likes.indexOf(path);
   if (i >= 0) S.likes.splice(i, 1); else S.likes.unshift(path);
-  saveSoon();
+  later();
   const on = S.likes.includes(path);
-  document.querySelectorAll('.trow').forEach((r) => {
-    if (r.dataset.path === path) { const b = r.querySelector('.like'); if (b) b.classList.toggle('liked', on); }
+  document.querySelectorAll('[data-path]').forEach((r) => { if (r.dataset.path === path) { const b = r.querySelector('.like'); if (b) b.classList.toggle('on', on); } });
+  syncPlayer();
+}
+function markCur() {
+  const p = curPath();
+  document.querySelectorAll('.row,.prow').forEach((r) => {
+    const on = r.dataset.path === p;
+    r.classList.toggle('cur', on);
+    const s = r.querySelector('.slot');
+    if (s) s.replaceChildren(...(on ? [eqEl()] : []));
   });
-  updateDockLike();
 }
-function likeBtn(path) {
-  const b = el('button', 'ibtn like' + (S.likes.includes(path) ? ' liked' : ''));
-  b.innerHTML = icon('heart');
-  b.onclick = (e) => { e.stopPropagation(); toggleLike(path); };
-  return b;
+function row(t, i, list, rm, from) {
+  const on = curPath() === t.path;
+  return h('div', { class: 'row' + (on ? ' cur' : ''), 'data-path': t.path, onclick: () => playList(list.map((x) => x.path), i, from) },
+    h('span', { class: 'n' }, String(i + 1)),
+    h('span', { class: 'ttl' }, t.title),
+    h('span', { class: 'art' }, t.artist || UNK),
+    h('span', { class: 'slot' }, on ? eqEl() : null),
+    h('span', { class: 'du' }, fmt(t.duration)),
+    likeBtn(t.path),
+    rm ? ibtn('x', 'Убрать из плейлиста', () => rm(t.path), 'sm') : h('span'),
+    h('span', { class: 'ln' }));
 }
-function updateDockLike() { $('#dlike').classList.toggle('liked', !!curPath() && S.likes.includes(curPath())); }
-
-function trackRow(t, list, i, remove) {
-  const r = el('div', 'trow' + (curPath() === t.path ? ' on' : ''));
-  r.dataset.path = t.path;
-  const cv = el('div', 'tcover');
-  lazyCover(cv, t.path);
-  const meta = el('div', 'tmeta');
-  meta.append(el('b', null, t.title), el('span', null, t.artist || UNK));
-  r.append(cv, meta, el('span', 'tdur', fmt(t.duration)), likeBtn(t.path), ibtn('plus', () => pickPlaylist(t.path)));
-  if (remove) r.append(ibtn('x', () => remove(t.path)));
-  r.onclick = () => playList(list.map((x) => x.path), i);
-  return r;
-}
-function trackRows(list, remove) {
-  const cap = 400;
-  const box = el('div', 'tlist');
-  list.slice(0, cap).forEach((t, i) => box.append(trackRow(t, list, i, remove)));
-  if (list.length > cap) box.append(el('p', 'muted', 'Показано ' + cap + ' из ' + list.length + '. Уточни фильтр.'));
+function table(list, rm, from) {
+  const box = h('div', { class: 'table' });
+  list.slice(0, 500).forEach((t, i) => box.append(row(t, i, list, rm, from)));
+  if (list.length > 500) box.append(h('p', { class: 'muted' }, 'Показано 500 из ' + list.length + '. Уточни фильтр.'));
   return box;
 }
-function entityRow(e) {
-  const r = el('div', 'erow');
-  const cv = el('div', 'tcover' + (e.round ? ' round' : ''));
-  if (e.path) lazyCover(cv, e.path);
-  const meta = el('div', 'tmeta');
-  meta.append(el('b', null, e.title), el('span', null, e.sub || ''));
-  r.append(cv, meta);
-  if (e.right) r.append(e.right);
-  r.onclick = e.onclick;
-  return r;
+function tile(path, title, sub, round, fn) {
+  return h('div', { class: 'tile' + (round ? ' round' : ''), onclick: fn }, lazy(h('div', { class: 'tc' }), path), h('b', null, title), h('span', null, sub));
 }
-function trackCard(t, list, i) {
-  const card = el('div', 'hcard');
-  const cv = el('div', 'hcover');
-  lazyCover(cv, t.path);
-  card.append(cv, el('b', null, t.title), el('span', null, t.artist || UNK));
-  card.onclick = () => playList(list.map((x) => x.path), i);
-  return card;
-}
-function hsection(title, list) {
+const trackTile = (t, list, i, from) => tile(t.path, t.title, t.artist || UNK, false, () => playList(list.map((x) => x.path), i, from));
+function shelf(title, list, from) {
   if (!list.length) return null;
-  const box = el('div');
-  box.append(el('h3', null, title));
-  const row = el('div', 'hscroll');
-  list.forEach((t, i) => row.append(trackCard(t, list, i)));
-  box.append(row);
-  return box;
+  return h('div', { class: 'shelf' }, h('h2', null, title), h('div', { class: 'shelf-row' }, list.map((t, i) => trackTile(t, list, i, from))));
+}
+function listHead(o) {
+  return h('div', { class: 'lh' },
+    h('div', { class: 'kick' }, h('div', null, o.kicker, o.by ? h('span', null, o.by) : null), h('div', null, o.live ? h('b', { class: 'live' }, 'СЕЙЧАС ИГРАЕТ') : null, o.side)),
+    h('h1', { class: 'big', style: { backgroundImage: o.grad } }, o.title),
+    h('div', { class: 'lrow' }, h('p', { class: 'ldesc' }, o.desc), h('div', { class: 'acts' }, o.actions)));
+}
+function empty() {
+  return h('div', { class: 'empty' }, h('h2', null, 'Здесь пока тихо'), h('p', null, 'Добавь папку с музыкой, и здесь появится твоя витрина DAWINE.'), pill('Добавить папку', addFolder));
+}
+function shufflePlay(list, from) {
+  if (!list.length) return;
+  S.settings.shuffle = true;
+  later();
+  syncModes();
+  playList(shuffled(list.map((t) => t.path)), 0, from);
+}
+const tagOf = (a) => '#' + norm(a || 'dawine').split(' ').join('');
+
+function bubbles(m) {
+  const cl = h('div', { class: 'cluster' });
+  const u = 6.6;
+  [[0.30, 0.22, 26], [0.10, 0.12, 16], [0.62, 0.07, 20], [0.93, 0.52, 42], [0.88, 0.90, 22], [0.63, 0.97, 34], [0.38, 0.97, 30], [0.04, 0.62, 22], [0.90, 0.14, 18], [0.60, 0.50, 16], [0.47, 0.86, 24], [0.20, 0.92, 14]].forEach(([x, y, s]) => {
+    cl.append(h('div', { class: 'dot', style: { left: x * 100 + '%', top: y * 100 + '%', width: s / u + 'cqw', height: s / u + 'cqw' } }));
+  });
+  if (!dw.bt || dw.n !== S.tracks.length) {
+    const seen = new Set();
+    const arr = [];
+    for (const t of shuffled(S.tracks)) {
+      const k = (t.album || t.title) + '|' + (t.artist || '');
+      if (seen.has(k)) continue;
+      seen.add(k);
+      arr.push(t.path);
+      if (arr.length >= 9) break;
+    }
+    dw.bt = arr;
+    dw.n = S.tracks.length;
+  }
+  const bts = dw.bt.map((p) => m.get(p)).filter(Boolean);
+  const spots = [[0.34, 0.10, 70, 'grey'], [0.50, 0.30, 130, 'pink'], [0.16, 0.28, 52, 'orange'], [0.80, 0.28, 56, 'green'], [0.20, 0.52, 150, 'lime'], [0.72, 0.50, 108, 'grey'], [0.48, 0.64, 104, 'blue'], [0.78, 0.78, 126, 'pink'], [0.10, 0.80, 42, 'orange']];
+  bts.slice(0, spots.length).forEach((t, i) => {
+    const [x, y, s, ring] = spots[i];
+    const b = h('div', { class: 'bub r-' + ring, title: t.title + ' — ' + (t.artist || UNK), style: { left: x * 100 + '%', top: y * 100 + '%', width: s / u + 'cqw', height: s / u + 'cqw' }, onclick: () => playList(bts.map((z) => z.path), i, 'Подборка') }, lazy(h('div', { class: 'in' }), t.path));
+    if (S.likes.includes(t.path)) b.append(h('span', { class: 'emo e-heart' }, '❤️'));
+    else if ((S.plays[t.path] || 0) >= 3) b.append(h('span', { class: 'emo e-clap' }, '👏'));
+    else if (curPath() === t.path) b.append(h('span', { class: 'emo e-thumb' }, '👍'));
+    cl.append(b);
+  });
+  const topP = Object.entries(S.plays).sort((a, b) => b[1] - a[1]).map(([p]) => m.get(p)).find(Boolean);
+  const sa = topP || bts[0];
+  const sb = bts[1] || S.tracks[S.tracks.length - 1];
+  const say = (txt, tag, pos) => h('div', { class: 'say', style: pos }, txt + ' ', h('span', { class: 'hash' }, tag));
+  if (sa) cl.append(say('«' + sa.title + '» — ' + (topP ? 'чаще всего на повторе.' : 'в подборке дня.'), tagOf(sa.artist), { left: '0', top: '40%' }));
+  if (sb) cl.append(say('Случайный выбор: «' + sb.title + '». Дайте ему шанс!', tagOf(sb.artist), { right: '-2%', top: '17%' }));
+  return cl;
 }
 
-function rHome(c) {
-  const h = new Date().getHours();
-  const part = h < 5 ? ['Доброй ночи', 'НОЧИ'] : h < 12 ? ['Доброе утро', 'УТРА'] : h < 18 ? ['Добрый день', 'ДНЯ'] : ['Добрый вечер', 'ВЕЧЕРА'];
-  c.append(topbar(part[0], 'Lane Fork'));
-  if (!S.tracks.length) {
-    const e = el('div', 'empty');
-    e.append(el('h2', null, 'Здесь пока тихо'), el('p', 'sub', 'Добавь папку с музыкой, и здесь появятся твои подборки.'), btn('Добавить папку', addFolder, 'btn primary'));
-    c.append(e);
-    return;
-  }
-  const mix = shuffled(S.tracks).slice(0, 30);
-  const spots = [[88, 58, 72], [77, 83, 84], [50, 94, 66], [23, 83, 80], [12, 58, 70], [23, 33, 86], [50, 22, 74], [77, 33, 78]];
-  const orbit = el('div', 'orbit');
-  mix.slice(0, spots.length).forEach((t, i) => {
-    const [x, y, s] = spots[i];
-    const d = el('div', 'orb');
-    d.style.left = x + '%';
-    d.style.top = y + '%';
-    d.style.width = s + 'px';
-    d.style.height = s + 'px';
-    d.style.animationDelay = (-i * 0.9) + 's';
-    d.title = t.title;
-    lazyCover(d, t.path);
-    d.onclick = () => playList(mix.map((z) => z.path), i);
-    orbit.append(d);
-  });
-  const cp = el('button', 'orbplay');
-  cp.innerHTML = icon('play', 'fill');
-  cp.onclick = () => playList(mix.map((z) => z.path), 0);
-  const lb = el('div', 'orblabel');
-  lb.innerHTML = 'ЗВУКИ<br>ВАШЕГО<br><em>' + part[1] + '</em>';
-  orbit.append(cp, lb);
-  c.append(orbit);
+function pHome(c) {
+  if (!S.tracks.length) { setBg(null); c.append(empty()); return; }
   const m = tmap();
-  const recent = S.history.map((p) => m.get(p)).filter(Boolean).slice(0, 12);
+  const now = cur();
+  const rec = S.history.map((p) => m.get(p)).filter(Boolean);
+  const feat = now || rec[0] || S.tracks[0];
+  const artist = feat.artist || UNK;
+  const alb = feat.album ? S.tracks.filter((t) => t.album === feat.album) : [feat];
+  setBg(feat.path);
+  const playAlb = () => playList(alb.map((t) => t.path), Math.max(0, alb.indexOf(feat)), feat.album || feat.title);
+  const stack = h('div', { class: 'stack' });
+  const seen = new Set();
+  for (const t of [feat, ...rec, ...S.tracks]) {
+    if (stack.children.length >= 4) break;
+    const k = t.album || t.path;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    stack.append(lazy(h('div', { class: 'av' }), t.path));
+  }
+  const left = h('div', null,
+    h('div', { class: 'h-kick' }, h('b', null, now ? 'Сейчас в эфире' : 'Продолжить'), h('span', null, 'by ' + artist)),
+    h('div', { class: 'h-row' }, stack, pill('Слушать', playAlb)),
+    h('div', { class: 'h-count' }, S.tracks.length.toLocaleString('ru-RU') + ' ' + plural(S.tracks.length) + ' в библиотеке'),
+    lazy(h('div', { class: 'h-cover', title: 'Включить альбом', onclick: playAlb }), feat.path),
+    h('h1', { class: 'h-title' }, feat.album || feat.title),
+    h('div', { class: 'h-by' }, 'by ' + artist),
+    h('p', { class: 'h-desc' }, alb.length + ' ' + plural(alb.length) + ' · ' + hm(sum(alb)) + '. Нажми на обложку, чтобы включить.'));
+  const badge = h('button', { class: 'badge', onclick: () => { dw.bt = null; render(true); }, html: '<span class="dot-logo"></span>Обновить подборку' });
+  c.append(h('div', { class: 'hero' }, badge, left, bubbles(m)));
+
+  const nextT = (P.queue[P.i + 1] && m.get(P.queue[P.i + 1])) || feat;
+  const up = h('div', { class: 'card2' },
+    lazy(h('div', { class: 'c2cover' }), nextT.path),
+    h('div', { class: 'c2meta' }, h('b', null, nextT.title), h('span', null, nextT.artist || UNK)),
+    h('button', { class: 'circ white', title: 'Играть', onclick: () => playList([nextT.path], 0, nextT.title), html: ico('play', true) }),
+    h('button', { class: 'circ grey', title: 'Очередь', onclick: (e) => queuePop(e.currentTarget), html: ico('dots') }));
+  const inp = h('input', { placeholder: 'Что хочется послушать? Трек, исполнитель или альбом' });
+  const go2 = () => { query = inp.value; show({ name: 'search' }); };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') go2(); };
+  const comp = h('div', { class: 'card2 composer' }, h('div', { class: 'cav' }, 'D'), inp, h('button', { class: 'send', title: 'Найти', onclick: go2, html: ico('send') }));
+  c.append(h('div', { class: 'h-cards' }, up, comp));
   const top = Object.entries(S.plays).sort((a, b) => b[1] - a[1]).map(([p]) => m.get(p)).filter(Boolean).slice(0, 12);
   const liked = S.likes.map((p) => m.get(p)).filter(Boolean).slice(0, 12);
-  [hsection('Недавно слушали', recent), hsection('Любимые треки', liked), hsection('Часто слушаете', top), hsection('Случайная подборка', shuffled(S.tracks).slice(0, 12))]
-    .filter(Boolean).forEach((s) => c.append(s));
+  [shelf('Недавно слушали', rec.slice(0, 12), 'Недавно слушали'), shelf('Любимые треки', liked, 'Любимые треки'), shelf('Часто слушаете', top, 'Часто слушаете')].filter(Boolean).forEach((s) => c.append(s));
 }
 
-function remember(e) {
-  S.shist = [e, ...S.shist.filter((x) => !(x.kind === e.kind && x.id === e.id))].slice(0, 15);
-  saveSoon();
+function popRow(t, i, list, from) {
+  const on = curPath() === t.path;
+  return h('div', { class: 'prow' + (on ? ' cur' : ''), 'data-path': t.path, onclick: () => playList(list.map((x) => x.path), i, from) },
+    h('span', { class: 'nm' }, h('span', null, t.title), h('span', { class: 'slot' }, on ? eqEl() : null)),
+    h('span', { class: 'pc' }, (S.plays[t.path] || 0) + ' прослуш.'),
+    h('span', { class: 'du' }, fmt(t.duration)),
+    likeBtn(t.path),
+    h('span', { class: 'ln' }));
 }
-function openEntity(e, list) {
-  if (e.kind === 'track') { if (list) playList(list.map((t) => t.path), list.findIndex((t) => t.path === e.id)); else playList([e.id], 0); }
-  else openCol(e.kind, e.id);
+function pArtist(c, k) {
+  const tr = k.tracks;
+  setBg(tr[0].path);
+  const pick = tr[Math.floor(Date.now() / 86400000) % tr.length];
+  const pop = tr.slice().sort((a, b) => (S.plays[b.path] || 0) - (S.plays[a.path] || 0)).slice(0, 8);
+  const albs = [...new Set(tr.map((t) => t.album).filter(Boolean))].slice(0, 10);
+  const left = h('div', { class: 'a-left' },
+    h('div', { class: 'lab strong' }, tr.length + ' ' + plural(tr.length).toUpperCase() + ' В БИБЛИОТЕКЕ'),
+    h('h1', { class: 'a-name' }, k.title.split(' ').map((w) => h('span', null, w))),
+    h('div', { class: 'lab', style: { margin: '0 0 18px' } }, 'В БИБЛИОТЕКЕ ✓'),
+    h('div', { class: 'h-row' }, pill('Слушать', () => playList(tr.map((t) => t.path), 0, k.title)), pill('Перемешать', () => shufflePlay(tr, k.title), true)));
+  const right = h('div', { class: 'a-right' },
+    h('div', { class: 'lab', style: { marginTop: '44px' } }, 'ТРЕК ДНЯ'),
+    h('div', { class: 'newrel', onclick: () => playList(tr.map((t) => t.path), tr.indexOf(pick), k.title) }, lazy(h('div', { class: 'nr-cover' }), pick.path), h('div', null, h('b', null, pick.title), h('span', null, pick.artist || UNK))),
+    h('div', { class: 'lab' }, 'ПОПУЛЯРНЫЕ ТРЕКИ'),
+    h('div', null, pop.map((t, i) => popRow(t, i, pop, k.title))),
+    albs.length ? [h('div', { class: 'lab' }, 'АЛЬБОМЫ'), h('div', { class: 'albs' }, albs.map((a) => tile(tr.find((t) => t.album === a).path, a, 'Альбом', false, () => openCol('album', a))))] : null);
+  c.append(h('div', { class: 'artist' }, lazy(h('div', { class: 'a-photo' }), tr[0].path), left, right));
+  c.append(h('div', { class: 'lab' }, 'ВСЕ ТРЕКИ'), table(tr, null, k.title));
 }
-const KIND = { track: 'Трек', album: 'Альбом', artist: 'Исполнитель', playlist: 'Плейлист' };
+function pCol(c) {
+  const k = col(view.kind, view.id);
+  if (!k) { show({ name: 'library' }); return; }
+  if (k.kind === 'artist' && k.tracks.length) { pArtist(c, k); return; }
+  setBg(k.tracks[0] && k.tracks[0].path);
+  const rm = k.pl ? (path) => { k.pl.paths = k.pl.paths.filter((x) => x !== path); save(); render(true); } : null;
+  const acts = [pill('Слушать', () => k.tracks.length && playList(k.tracks.map((t) => t.path), 0, k.title)), pill('Перемешать', () => shufflePlay(k.tracks, k.title), true)];
+  if (k.pl) acts.push(pill('Удалить', () => { S.playlists = S.playlists.filter((x) => x.id !== k.pl.id); save(); show({ name: 'playlists' }); }, true));
+  c.append(listHead({ kicker: k.label.toUpperCase(), by: ' by DAWINE', live: playingIn(view), side: k.tracks.length + ' ' + plural(k.tracks.length).toUpperCase(), title: k.title, grad: k.grad || GR.lib, desc: k.tracks.length + ' ' + plural(k.tracks.length) + ' · ' + hm(sum(k.tracks)), actions: acts }));
+  c.append(k.tracks.length ? table(k.tracks, rm, k.title) : h('p', { class: 'muted' }, 'Здесь пока пусто.'));
+}
 
-function rSearch(c) {
-  c.append(topbar('Поиск'));
-  const bar = el('div', 'searchbar');
-  bar.innerHTML = icon('search');
-  const inp = el('input');
-  inp.placeholder = 'Поиск треков, исполнителей, альбомов';
-  inp.value = sq;
-  bar.append(inp);
-  c.append(bar);
-  const box = el('div');
-  c.append(box);
+function pSearch(c) {
+  const inp = h('input', { placeholder: 'Что хочется послушать?', value: query });
+  const out = h('div');
   const draw = () => {
-    box.innerHTML = '';
-    const f = norm(sq);
-    const list = el('div', 'elist');
-    if (!f) {
-      if (!S.shist.length) { box.append(el('p', 'muted', 'Начни вводить название, исполнителя или альбом.')); return; }
-      S.shist.forEach((e) => {
-        const rm = ibtn('x', () => { S.shist = S.shist.filter((x) => x !== e); saveSoon(); draw(); });
-        list.append(entityRow({ title: e.title, sub: KIND[e.kind] + ' · ' + e.sub, path: e.path, round: e.kind === 'artist', right: rm, onclick: () => openEntity(e) }));
-      });
-      box.append(list);
-      return;
-    }
-    const tracks = S.tracks.filter((t) => norm(t.title + ' ' + t.artist + ' ' + t.album).includes(f)).slice(0, 30);
-    const albums = albumsList().filter((a) => norm(a.name + ' ' + a.artist).includes(f)).slice(0, 8);
-    const artists = artistsList().filter((a) => norm(a.name).includes(f)).slice(0, 8);
-    const pls = S.playlists.filter((p) => norm(p.name).includes(f));
-    artists.forEach((a) => { const e = { kind: 'artist', id: a.name, title: a.name, sub: a.tracks.length + ' треков', path: a.tracks[0].path }; list.append(entityRow({ ...e, sub: 'Исполнитель', round: true, onclick: () => { remember(e); openEntity(e); } })); });
-    albums.forEach((a) => { const e = { kind: 'album', id: a.name, title: a.name, sub: a.artist, path: a.tracks[0].path }; list.append(entityRow({ ...e, sub: 'Альбом · ' + a.artist, onclick: () => { remember(e); openEntity(e); } })); });
-    pls.forEach((p) => { const e = { kind: 'playlist', id: p.id, title: p.name, sub: p.paths.length + ' треков', path: firstPath(p.paths) }; list.append(entityRow({ ...e, sub: 'Плейлист · ' + p.paths.length + ' треков', onclick: () => { remember(e); openEntity(e); } })); });
-    tracks.forEach((t) => { const e = { kind: 'track', id: t.path, title: t.title, sub: t.artist || UNK, path: t.path }; list.append(entityRow({ ...e, sub: 'Трек · ' + (t.artist || UNK), onclick: () => { remember(e); openEntity(e, tracks); } })); });
-    box.append(list.children.length ? list : el('p', 'muted', 'Ничего не найдено.'));
+    out.replaceChildren();
+    const f = norm(query);
+    if (!f) { out.append(h('p', { class: 'muted' }, 'Начни вводить название, исполнителя или альбом.')); return; }
+    const tr = S.tracks.filter((t) => norm(t.title + ' ' + t.artist + ' ' + t.album).includes(f));
+    const ar = artistList().filter((a) => norm(a.name).includes(f)).slice(0, 12);
+    const al = albumList().filter((a) => norm(a.name + ' ' + a.artist).includes(f)).slice(0, 12);
+    if (ar.length) out.append(h('div', { class: 'lab' }, 'ИСПОЛНИТЕЛИ'), h('div', { class: 'grid' }, ar.map((a) => tile(a.tracks[0].path, a.name, a.tracks.length + ' ' + plural(a.tracks.length), true, () => openCol('artist', a.name)))));
+    if (al.length) out.append(h('div', { class: 'lab' }, 'АЛЬБОМЫ'), h('div', { class: 'grid' }, al.map((a) => tile(a.tracks[0].path, a.name, a.artist, false, () => openCol('album', a.name)))));
+    if (tr.length) out.append(h('div', { class: 'lab' }, 'ТРЕКИ'), table(tr.slice(0, 40), null, 'Поиск'));
+    if (!ar.length && !al.length && !tr.length) out.append(h('p', { class: 'muted' }, 'Ничего не найдено.'));
   };
-  inp.oninput = () => { sq = inp.value; draw(); };
+  inp.oninput = () => { query = inp.value; draw(); };
+  c.append(h('h1', { class: 'big small', style: { backgroundImage: GR.lib } }, 'Поиск'), h('div', { class: 'searchbar' }, icon('search'), inp), out);
   draw();
   setTimeout(() => inp.focus(), 0);
 }
 
-function rLibrary(c) {
-  c.append(topbar('Медиатека', '', [btn('Добавить папку', addFolder, 'btn primary'), btn('Обновить', rescan, 'btn ghost')]));
-  const chips = el('div', 'chips');
-  [['all', 'Все'], ['tracks', 'Треки'], ['playlists', 'Плейлисты'], ['artists', 'Исполнители'], ['albums', 'Альбомы']].forEach(([k, n]) => {
-    const b = el('button', 'chip' + (libTab === k ? ' on' : ''), n);
-    b.onclick = () => { libTab = k; render(); };
-    chips.append(b);
-  });
-  c.append(chips);
-  if (libTab === 'all') {
-    const imp = el('div', 'bigcard');
-    imp.innerHTML = icon('import', 'lead');
-    const im = el('div', 'tmeta');
-    im.append(el('b', null, 'Импорт музыки'), el('span', null, 'Плейлисты из файлов M3U, CSV, TXT, JSON'));
-    imp.append(im);
-    imp.insertAdjacentHTML('beforeend', icon('chevron', 'lead'));
-    imp.onclick = importPlaylist;
-    c.append(imp);
-  }
-  if (libTab === 'all' || libTab === 'playlists') {
-    const lk = el('div', 'bigcard');
-    const lm = el('div', 'tmeta');
-    lm.append(el('b', null, 'Любимые треки'), el('span', null, S.likes.length + ' треков'));
-    const hb = el('button', 'likebtn');
-    hb.innerHTML = icon('heart');
-    hb.onclick = (e) => { e.stopPropagation(); const col = getCol('likes'); if (col.tracks.length) playList(col.tracks.map((t) => t.path), 0); };
-    lk.append(lm, hb);
-    lk.onclick = () => openCol('likes');
-    c.append(lk);
-  }
-  const q = el('input', 'field');
-  q.placeholder = 'Фильтр';
-  q.value = libFilter;
-  c.append(q);
-  if (libTab === 'playlists') {
-    const name = el('input', 'field');
-    name.placeholder = 'Название нового плейлиста';
-    const row = el('div', 'inline');
-    row.append(name, btn('Создать', () => {
-      const n = name.value.trim();
-      if (!n) return;
-      S.playlists.push({ id: uid(), name: n, paths: [] });
-      save();
-      render();
-    }, 'btn primary'));
-    c.append(row);
-  }
-  const box = el('div');
-  c.append(box);
+function pLibrary(c) {
+  const acts = [pill('Добавить папку', addFolder), pill('Импорт плейлиста', importList, true), pill('Обновить', rescan, true)];
+  c.append(listHead({ kicker: 'МЕДИАТЕКА', by: ' by DAWINE', side: S.tracks.length + ' ' + plural(S.tracks.length).toUpperCase(), title: 'Медиатека', grad: GR.lib, desc: S.folders.length ? S.folders.length + ' папок · ' + hm(sum(S.tracks)) : 'Добавь папку с музыкой, чтобы начать.', actions: acts }));
+  c.append(h('div', { class: 'chips' }, [['tracks', 'Треки'], ['albums', 'Альбомы']].map(([k, n]) => h('button', { class: 'chip' + (libTab === k ? ' on' : ''), onclick: () => { libTab = k; render(); } }, n))));
+  const f = h('input', { class: 'filter', placeholder: 'Фильтр', value: libFilter });
+  const out = h('div');
   const draw = () => {
-    box.innerHTML = '';
-    const f = norm(libFilter);
-    const mt = (s) => !f || norm(s).includes(f);
-    const plRows = S.playlists.filter((p) => mt(p.name)).map((p) => entityRow({ title: p.name, sub: 'Плейлист · ' + p.paths.length + ' треков', path: firstPath(p.paths), onclick: () => openCol('playlist', p.id) }));
-    const arRows = artistsList().filter((a) => mt(a.name)).map((a) => entityRow({ title: a.name, sub: 'Исполнитель', path: a.tracks[0].path, round: true, onclick: () => openCol('artist', a.name) }));
-    const alRows = albumsList().filter((a) => mt(a.name + ' ' + a.artist)).map((a) => entityRow({ title: a.name, sub: 'Альбом · ' + a.artist, path: a.tracks[0].path, onclick: () => openCol('album', a.name) }));
+    out.replaceChildren();
+    const q = norm(libFilter);
     if (libTab === 'tracks') {
-      const trs = S.tracks.filter((t) => mt(t.title + ' ' + t.artist + ' ' + t.album));
-      box.append(trs.length ? trackRows(trs) : el('p', 'muted', S.tracks.length ? 'Ничего не найдено.' : 'Добавь папку с музыкой.'));
-      return;
+      const tr = S.tracks.filter((t) => !q || norm(t.title + ' ' + t.artist + ' ' + t.album).includes(q));
+      out.append(tr.length ? table(tr, null, 'Медиатека') : h('p', { class: 'muted' }, S.tracks.length ? 'Ничего не найдено.' : 'Здесь пока пусто.'));
+    } else {
+      const al = albumList().filter((a) => !q || norm(a.name + ' ' + a.artist).includes(q));
+      out.append(al.length ? h('div', { class: 'grid', style: { marginTop: '20px' } }, al.map((a) => tile(a.tracks[0].path, a.name, a.artist, false, () => openCol('album', a.name)))) : h('p', { class: 'muted' }, 'Альбомов нет.'));
     }
-    const rows = libTab === 'playlists' ? plRows : libTab === 'artists' ? arRows : libTab === 'albums' ? alRows : [...plRows, ...arRows, ...alRows].slice(0, 150);
-    if (!rows.length) { box.append(el('p', 'muted', S.tracks.length ? 'Ничего не найдено.' : 'Добавь папку с музыкой кнопкой сверху.')); return; }
-    const l = el('div', 'elist');
-    rows.forEach((r) => l.append(r));
-    box.append(l);
   };
-  q.oninput = () => { libFilter = q.value; draw(); };
+  f.oninput = () => { libFilter = f.value; draw(); };
+  c.append(f, out);
   draw();
 }
-
-function rCol(c) {
-  const col = getCol(view.kind, view.id);
-  if (!col) { go('library'); return; }
-  c.append(btn('← Медиатека', () => go('library'), 'btn ghost small'));
-  const head = el('div', 'colhead');
-  const cv = el('div', 'colcover' + (col.round ? ' round' : ''));
-  if (col.tracks[0]) lazyCover(cv, col.tracks[0].path);
-  const info = el('div', 'colinfo');
-  info.append(el('small', null, col.label), el('h1', null, col.title), el('p', 'sub', col.sub));
-  const acts = el('div', 'acts');
-  acts.append(
-    btn('Слушать', () => col.tracks.length && playList(col.tracks.map((t) => t.path), 0), 'btn primary'),
-    btn('Перемешать', () => { if (!col.tracks.length) return; S.settings.shuffle = true; updateModes(); saveSoon(); playList(shuffled(col.tracks.map((t) => t.path)), 0); }, 'btn ghost')
-  );
-  if (col.pl) acts.append(btn('Удалить плейлист', () => { S.playlists = S.playlists.filter((x) => x.id !== col.pl.id); save(); go('library'); }, 'btn ghost'));
-  info.append(acts);
-  head.append(cv, info);
-  c.append(head);
-  const rm = col.pl ? (path) => { col.pl.paths = col.pl.paths.filter((x) => x !== path); save(); render(); } : null;
-  c.append(col.tracks.length ? trackRows(col.tracks, rm) : el('p', 'muted', 'Здесь пока пусто.'));
+function pArtists(c) {
+  const list = artistList();
+  c.append(h('h1', { class: 'big small', style: { backgroundImage: GR.album } }, 'Исполнители'), list.length ? h('div', { class: 'grid', style: { marginTop: '24px' } }, list.map((a) => tile(a.tracks[0].path, a.name, a.tracks.length + ' ' + plural(a.tracks.length), true, () => openCol('artist', a.name)))) : empty());
 }
-
-const lcache = new Map();
-function parseLrc(txt) {
-  const synced = [];
-  const plain = [];
-  for (const raw of txt.split(String.fromCharCode(10))) {
-    let line = raw.split(String.fromCharCode(13)).join('').trim();
-    if (!line) continue;
-    const stamps = [];
-    let meta = false;
-    while (line.startsWith('[')) {
-      const e = line.indexOf(']');
-      if (e < 0) break;
-      const p = line.slice(1, e).split(':');
-      if (p.length >= 2 && p[0].trim() !== '' && !isNaN(Number(p[0]))) stamps.push(Number(p[0]) * 60 + parseFloat(p.length === 3 ? p[1] + '.' + p[2] : p[1]));
-      else meta = true;
-      line = line.slice(e + 1).trim();
-    }
-    if (stamps.length) { if (line) stamps.forEach((t) => synced.push({ t, text: line })); }
-    else if (!meta && line) plain.push({ t: 0, text: line });
-  }
-  synced.sort((a, b) => a.t - b.t);
-  return synced.length ? { synced: true, lines: synced } : { synced: false, lines: plain };
-}
-function loadLyrics(path) {
-  if (!lcache.has(path)) {
-    const dot = path.lastIndexOf('.');
-    lcache.set(path, invoke('read_text', { path: (dot > 0 ? path.slice(0, dot) : path) + '.lrc' }).then(parseLrc).catch(() => null));
-  }
-  return lcache.get(path);
-}
-
-function rNow(c) {
-  const t = curTrack();
-  if (!t) { c.append(topbar('Сейчас играет'), el('p', 'muted', 'Ничего не играет. Выбери трек в медиатеке.')); return; }
-  const wrap = el('div', 'nowview');
-  const big = el('div', 'bigcover');
-  coverFor(t.path, big);
-  const info = el('div', 'nowinfo');
-  info.append(el('h1', null, t.title), el('p', 'sub', (t.artist || UNK) + (t.album ? ' · ' + t.album : '')));
-  const lyr = el('div', 'lyrics');
-  lyr.textContent = 'Ищу текст...';
-  info.append(lyr);
-  loadLyrics(t.path).then((l) => {
-    lyr.innerHTML = '';
-    if (!l || !l.lines.length) { lyr.append(el('p', null, 'Текст не найден. Положи рядом с треком файл с таким же именем и расширением .lrc.')); return; }
-    l.lines.forEach((x) => { const p = el('p', null, x.text); p.dataset.t = x.t; lyr.append(p); });
-    lyr.dataset.synced = l.synced ? '1' : '';
-  });
+function pPlaylists(c) {
+  const name = h('input', { class: 'filter', placeholder: 'Название нового плейлиста' });
+  const mk = () => { const n = name.value.trim(); if (!n) return; S.playlists.push({ id: uid(), name: n, paths: [] }); save(); render(true); };
+  name.onkeydown = (e) => { if (e.key === 'Enter') mk(); };
   const m = tmap();
-  const up = queue.slice(index + 1, index + 16).map((p) => m.get(p)).filter(Boolean);
-  info.append(el('h3', null, 'Далее'), up.length ? trackRows(up) : el('p', 'muted', 'Очередь закончилась.'));
-  wrap.append(big, info);
-  c.append(wrap);
+  const tiles = [tile(S.likes[0], 'Любимые треки', S.likes.length + ' ' + plural(S.likes.length), false, () => openCol('likes', 'likes'))];
+  S.playlists.forEach((p) => tiles.push(tile(p.paths.find((x) => m.has(x)), p.name, p.paths.length + ' ' + plural(p.paths.length), false, () => openCol('playlist', p.id))));
+  c.append(h('h1', { class: 'big small', style: { backgroundImage: GR.playlist } }, 'Плейлисты'), h('div', { class: 'acts', style: { marginTop: '14px' } }, name, pill('Создать', mk), pill('Импорт из файла', importList, true)), h('div', { class: 'grid', style: { marginTop: '24px' } }, tiles));
 }
-setInterval(() => {
-  const box = document.querySelector('.lyrics');
-  if (!box || !box.dataset.synced) return;
-  const ps = [...box.querySelectorAll('p')];
-  let cur = -1;
-  ps.forEach((p, i) => { if (parseFloat(p.dataset.t) <= lastPos + 0.25) cur = i; });
-  ps.forEach((p, i) => p.classList.toggle('on', i === cur));
-  if (cur >= 0 && box._cur !== cur) { box._cur = cur; box.scrollTop = ps[cur].offsetTop - box.clientHeight / 2 + ps[cur].clientHeight / 2; }
-}, 200);
+
+const sw = (get, set) => { const b = h('button', { class: 'switch' + (get() ? ' on' : '') }); b.onclick = () => { set(!get()); b.classList.toggle('on', get()); }; return b; };
+const srow = (label, ctl) => h('div', { class: 'set' }, h('span', null, label), ctl);
+function pSettings(c) {
+  setBg(null);
+  c.append(h('h1', { class: 'big small', style: { backgroundImage: GR.lib } }, 'Настройки'));
+  const folders = h('div', { class: 'sec' }, h('h2', null, 'Папки библиотеки'), S.folders.length ? S.folders.map((fo) => h('div', { class: 'set' }, h('span', { class: 'p' }, fo), pill('Убрать', () => { S.folders = S.folders.filter((x) => x !== fo); setTracks(S.tracks.filter((t) => !t.path.startsWith(fo))); save(); render(true); }, true))) : h('p', { class: 'muted' }, 'Папок пока нет.'), h('div', { class: 'acts', style: { marginTop: '14px' } }, pill('Добавить папку', addFolder), pill('Обновить библиотеку', rescan, true)));
+  const eqs = h('div', { class: 'sec' }, h('h2', null, 'Эквалайзер'));
+  ['Басы', 'Середина', 'Верха'].forEach((n, i) => {
+    const r = h('input', { type: 'range', class: 'range', min: -12, max: 12, step: 1, value: S.settings.eq[i] });
+    const v = h('b', null, S.settings.eq[i] + ' дБ');
+    const fillIt = () => r.style.setProperty('--p', ((r.value - -12) / 24) * 100 + '%');
+    fillIt();
+    r.oninput = () => { S.settings.eq[i] = parseFloat(r.value); v.textContent = r.value + ' дБ'; fillIt(); applyEq(); later(); };
+    eqs.append(h('div', { class: 'eqr' }, h('span', null, n), r, v));
+  });
+  eqs.append(h('div', { class: 'acts' }, Object.entries(PRESETS).map(([n, v]) => pill(n, () => { S.settings.eq = v.slice(); applyEq(); later(); render(true); }, true))));
+  const auto = sw(() => !!auto._on, (v) => { auto._on = v; (v ? T.autostart.enable() : T.autostart.disable()).catch((e) => toast('Автозапуск: ' + e)); });
+  auto._on = false;
+  if (T.autostart) T.autostart.isEnabled().then((v) => { auto._on = v; auto.classList.toggle('on', v); }).catch(() => {});
+  const sys = h('div', { class: 'sec' }, h('h2', null, 'Windows'), srow('Запускать вместе с Windows', auto), srow('Крестик сворачивает в трей', sw(() => !!S.settings.tray, (v) => { S.settings.tray = v; inv('set_close_to_tray', { on: v }); later(); })));
+  const data = h('div', { class: 'sec' }, h('h2', null, 'Данные'), pill('Очистить историю и счётчики', () => { S.history = []; S.plays = {}; save(); toast('История очищена'); }, true));
+  const keys = h('div', { class: 'sec' }, h('h2', null, 'Горячие клавиши'), h('p', { class: 'muted' }, 'Пробел пауза, N следующий, P предыдущий, стрелки влево и вправо перемотка на 5 секунд, стрелки вверх и вниз громкость, M без звука, L в любимые, Q очередь, Ctrl+K поиск, Alt+стрелки назад и вперёд, Ctrl+W закрыть вкладку.'));
+  c.append(folders, eqs, sys, data, keys);
+}
 
 function pickPlaylist(path) {
-  const m = el('div', 'modal');
-  const box = el('div', 'box');
-  box.append(el('h3', null, 'Добавить в плейлист'));
-  S.playlists.forEach((p) => box.append(btn(p.name + ' (' + p.paths.length + ')', () => { if (!p.paths.includes(path)) p.paths.push(path); save(); m.remove(); notice('Добавлено в «' + p.name + '»'); }, 'btn ghost wide')));
-  const inp = el('input', 'field');
-  inp.placeholder = 'Новый плейлист';
-  box.append(inp, btn('Создать и добавить', () => {
-    const n = inp.value.trim();
-    if (!n) return;
-    S.playlists.push({ id: uid(), name: n, paths: [path] });
-    save();
-    m.remove();
-    notice('Плейлист создан');
-  }, 'btn primary wide'), btn('Отмена', () => m.remove(), 'btn ghost wide'));
+  const inp = h('input', { placeholder: 'Новый плейлист' });
+  const m = h('div', { class: 'modal' });
+  const box = h('div', { class: 'box' }, h('h3', null, 'Добавить в плейлист'),
+    S.playlists.map((p) => h('button', { class: 'it', onclick: () => { if (!p.paths.includes(path)) p.paths.push(path); save(); m.remove(); toast('Добавлено в «' + p.name + '»'); } }, h('span', null, p.name), h('small', null, String(p.paths.length)))),
+    inp, pill('Создать и добавить', () => { const n = inp.value.trim(); if (!n) return; S.playlists.push({ id: uid(), name: n, paths: [path] }); save(); m.remove(); toast('Плейлист создан'); }), pill('Отмена', () => m.remove(), true));
   m.append(box);
   m.onclick = (e) => { if (e.target === m) m.remove(); };
   document.body.append(m);
@@ -485,17 +546,17 @@ function pickPlaylist(path) {
 async function scanAll(folders) {
   const all = new Map(S.tracks.map((t) => [t.path, t]));
   for (const f of folders) {
-    notice('Сканирую: ' + baseName(f));
-    const list = await invoke('scan_folder', { path: f });
+    toast('Сканирую: ' + base(f));
+    const list = await inv('scan_folder', { path: f });
     list.forEach((t) => all.set(t.path, t));
   }
-  setTracks([...all.values()].sort(cmp));
+  setTracks([...all.values()].sort((a, b) => (a.artist + a.album + a.title).localeCompare(b.artist + b.album + b.title)));
   await save();
-  notice('Треков в библиотеке: ' + S.tracks.length);
-  render();
+  toast('Треков в библиотеке: ' + S.tracks.length);
+  render(true);
 }
 async function addFolder() {
-  const d = await pickFile({ directory: true, multiple: false });
+  const d = await T.dialog.open({ directory: true, multiple: false });
   if (!d) return;
   if (!S.folders.includes(d)) S.folders.push(d);
   await scanAll([d]);
@@ -503,37 +564,35 @@ async function addFolder() {
 async function rescan() { setTracks([]); await scanAll(S.folders); }
 
 function parseCsv(s) {
-  const nl = String.fromCharCode(10);
-  const cr = String.fromCharCode(13);
-  const first = s.split(nl)[0];
+  const first = s.split(NL)[0];
   const d = first.includes(';') && !first.includes(',') ? ';' : ',';
   const rows = [];
-  let row = [];
-  let cur = '';
+  let r = [];
+  let cell = '';
   let q = false;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (q) {
-      if (ch === '"') { if (s[i + 1] === '"') { cur += '"'; i++; } else q = false; }
-      else cur += ch;
+      if (ch === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += ch;
     } else if (ch === '"') q = true;
-    else if (ch === d) { row.push(cur); cur = ''; }
-    else if (ch === nl || ch === cr) {
-      if (ch === cr && s[i + 1] === nl) i++;
-      row.push(cur);
-      cur = '';
-      if (row.some((x) => x.trim())) rows.push(row);
-      row = [];
-    } else cur += ch;
+    else if (ch === d) { r.push(cell); cell = ''; }
+    else if (ch === NL || ch === CR) {
+      if (ch === CR && s[i + 1] === NL) i++;
+      r.push(cell);
+      cell = '';
+      if (r.some((x) => x.trim())) rows.push(r);
+      r = [];
+    } else cell += ch;
   }
-  row.push(cur);
-  if (row.some((x) => x.trim())) rows.push(row);
+  r.push(cell);
+  if (r.some((x) => x.trim())) rows.push(r);
   return rows;
 }
 function parseEntries(file, raw) {
   const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   const ext = file.split('.').pop().toLowerCase();
-  const lines = text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(13)).join('').trim()).filter(Boolean);
+  const lines = text.split(NL).map((l) => l.split(CR).join('').trim()).filter(Boolean);
   const out = [];
   if (ext === 'm3u' || ext === 'm3u8') {
     let info = '';
@@ -555,389 +614,312 @@ function parseEntries(file, raw) {
   } else if (ext === 'csv') {
     const rows = parseCsv(text);
     if (rows.length) {
-      const h = rows[0].map((x) => x.toLowerCase());
-      let ti = h.findIndex((x) => /track name|title|name|название|трек/.test(x));
-      let ai = h.findIndex((x) => /artist|исполнитель/.test(x));
+      const hd = rows[0].map((x) => x.toLowerCase());
+      let ti = hd.findIndex((x) => x.includes('track name') || x.includes('title') || x.includes('name') || x.includes('название') || x.includes('трек'));
+      let ai = hd.findIndex((x) => x.includes('artist') || x.includes('исполнитель'));
       let body = rows.slice(1);
       if (ti < 0) { ti = 1; ai = 0; body = rows; }
       for (const r of body) out.push({ text: (ai >= 0 ? r[ai] || '' : '') + ' - ' + (r[ti] || '') });
     }
-  } else {
-    for (const l of lines) out.push({ text: l });
-  }
+  } else for (const l of lines) out.push({ text: l });
   return out;
 }
-function matchTrack(e, idx) {
-  if (e.path) {
-    const t = idx.byPath.get(e.path.toLowerCase()) || idx.byFile.get(baseName(e.path).toLowerCase());
-    if (t) return t;
-  }
+function matchTrack(e, ix) {
+  if (e.path) { const t = ix.byPath.get(e.path.toLowerCase()) || ix.byFile.get(base(e.path).toLowerCase()); if (t) return t; }
   if (e.text) {
     const parts = e.text.split(' - ');
     const a = parts.length > 1 ? parts[0] : '';
     const t = parts.length > 1 ? parts.slice(1).join(' - ') : e.text;
-    const hit = idx.byKey.get(norm(e.text)) || idx.byKey.get(norm(a + ' ' + t)) || idx.byKey.get(norm(t + ' ' + a));
+    const hit = ix.byKey.get(norm(e.text)) || ix.byKey.get(norm(a + ' ' + t)) || ix.byKey.get(norm(t + ' ' + a));
     if (hit) return hit;
-    const cands = idx.byTitle.get(norm(t)) || [];
+    const cands = ix.byTitle.get(norm(t)) || [];
     if (cands.length === 1) return cands[0];
     const na = norm(a);
     if (na) return cands.find((x) => norm(x.artist).includes(na) || na.includes(norm(x.artist)));
   }
   return null;
 }
-async function importPlaylist() {
-  const f = await pickFile({ multiple: false, filters: [{ name: 'Playlist', extensions: ['m3u', 'm3u8', 'csv', 'txt', 'json'] }] });
+async function importList() {
+  const f = await T.dialog.open({ multiple: false, filters: [{ name: 'Playlist', extensions: ['m3u', 'm3u8', 'csv', 'txt', 'json'] }] });
   if (!f) return;
   let entries;
-  try { entries = parseEntries(f, await invoke('read_text', { path: f })); }
-  catch (err) { notice('Не удалось прочитать файл: ' + err); return; }
-  const idx = { byPath: new Map(), byFile: new Map(), byKey: new Map(), byTitle: new Map() };
+  try { entries = parseEntries(f, await inv('read_text', { path: f })); } catch (err) { toast('Не удалось прочитать файл: ' + err); return; }
+  const ix = { byPath: new Map(), byFile: new Map(), byKey: new Map(), byTitle: new Map() };
   for (const t of S.tracks) {
-    idx.byPath.set(t.path.toLowerCase(), t);
-    idx.byFile.set(baseName(t.path).toLowerCase(), t);
-    idx.byKey.set(norm(t.artist + ' ' + t.title), t);
+    ix.byPath.set(t.path.toLowerCase(), t);
+    ix.byFile.set(base(t.path).toLowerCase(), t);
+    ix.byKey.set(norm(t.artist + ' ' + t.title), t);
     const k = norm(t.title);
-    if (!idx.byTitle.has(k)) idx.byTitle.set(k, []);
-    idx.byTitle.get(k).push(t);
+    if (!ix.byTitle.has(k)) ix.byTitle.set(k, []);
+    ix.byTitle.get(k).push(t);
   }
   const found = [];
-  for (const e of entries) { const t = matchTrack(e, idx); if (t && !found.includes(t.path)) found.push(t.path); }
-  const nm = baseName(f);
+  for (const e of entries) { const t = matchTrack(e, ix); if (t && !found.includes(t.path)) found.push(t.path); }
+  const nm = base(f);
   const dot = nm.lastIndexOf('.');
   const name = dot > 0 ? nm.slice(0, dot) : nm;
   const id = uid();
   S.playlists.push({ id, name, paths: found });
   await save();
-  notice('Импорт «' + name + '»: найдено ' + found.length + ' из ' + entries.length);
+  toast('Импорт «' + name + '»: найдено ' + found.length + ' из ' + entries.length);
   openCol('playlist', id);
 }
 
-function updateModes() {
-  $('#bshuffle').classList.toggle('on', S.settings.shuffle);
-  $('#brepeat').classList.toggle('on', S.settings.repeat !== 'off');
-  $('#brepeat').innerHTML = icon('repeat') + (S.settings.repeat === 'one' ? '<b class="one">1</b>' : '');
+let pop = null;
+function closePop() { if (pop) { pop.remove(); pop = null; } }
+function openPop(anchor, title, items) {
+  const same = pop && pop._a === anchor;
+  closePop();
+  if (same) return;
+  const p = h('div', { class: 'pop' }, title ? h('h4', null, title) : null, items);
+  p._a = anchor;
+  p.style.visibility = 'hidden';
+  document.body.append(p);
+  pop = p;
+  const r = anchor.getBoundingClientRect();
+  const w = p.offsetWidth;
+  const hh = p.offsetHeight;
+  p.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  p.style.top = Math.max(8, r.top - hh - 12) + 'px';
+  p.style.visibility = 'visible';
 }
-function setPlayIcon() { $('#bplay').innerHTML = icon(playing ? 'pause' : 'play', 'fill'); }
+document.addEventListener('mousedown', (e) => { if (pop && !pop.contains(e.target) && !pop._a.contains(e.target)) closePop(); });
+function queuePop(anchor) {
+  const m = tmap();
+  const start = Math.max(0, P.i - 1);
+  const items = P.queue.length ? P.queue.slice(start, P.i + 50).map((path, k) => {
+    const i = start + k;
+    const t = m.get(path);
+    return h('button', { class: 'it' + (i === P.i ? ' on' : ''), onclick: () => { playAt(i); closePop(); } }, h('span', null, t ? t.title : base(path)), h('small', null, t ? t.artist || '' : ''));
+  }) : [h('p', { class: 'muted', style: { padding: '8px 12px' } }, 'Очередь пуста')];
+  openPop(anchor, 'Очередь · далее ' + Math.max(0, P.queue.length - P.i - 1), items);
+}
 
-async function playList(paths, i) { queue = paths; await playAt(i); }
+let sleepAt = 0;
+let sleepEnd = false;
+let ab = { a: null, b: null };
+function sleepPop(anchor) {
+  const set = (min, label) => () => { sleepAt = min ? Date.now() + min * 60000 : 0; sleepEnd = false; closePop(); drawSleep(); toast(min ? 'Музыка остановится через ' + label : 'Таймер сна выключен'); };
+  const items = [['Выключить', 0], ['15 минут', 15], ['30 минут', 30], ['45 минут', 45], ['1 час', 60], ['2 часа', 120]].map(([n, m]) => h('button', { class: 'it', onclick: set(m, n) }, n));
+  items.push(h('button', { class: 'it', onclick: () => { sleepEnd = true; sleepAt = 0; closePop(); drawSleep(); toast('Остановлю после этого трека'); } }, 'После этого трека'));
+  openPop(anchor, 'Таймер сна', items);
+}
+function drawSleep() {
+  ui.sleep.classList.toggle('act', !!sleepAt || sleepEnd);
+  const old = ui.sleep.querySelector('.badge-n');
+  if (old) old.remove();
+  if (sleepAt) ui.sleep.append(h('span', { class: 'badge-n' }, String(Math.max(1, Math.ceil((sleepAt - Date.now()) / 60000)))));
+  else if (sleepEnd) ui.sleep.append(h('span', { class: 'badge-n' }, '1'));
+}
+function eqPop(anchor) {
+  openPop(anchor, 'Эквалайзер', Object.entries(PRESETS).map(([n, v]) => h('button', { class: 'it' + (JSON.stringify(S.settings.eq) === JSON.stringify(v) ? ' on' : ''), onclick: () => { S.settings.eq = v.slice(); applyEq(); later(); closePop(); toast('Эквалайзер: ' + n); } }, n)));
+}
+const applyEq = () => { const e = S.settings.eq; inv('set_eq', { low: e[0], mid: e[1], high: e[2] }); };
+
+const fill = (inp) => { const mx = parseFloat(inp.max) || 1; inp.style.setProperty('--p', (parseFloat(inp.value) / mx) * 100 + '%'); };
+function setVol(v) {
+  v = Math.max(0, Math.min(1, v));
+  S.settings.volume = v;
+  ui.vol.value = v;
+  fill(ui.vol);
+  inv('set_volume', { value: v });
+  ui.mute.innerHTML = ico(v > 0 ? 'vol' : 'mute');
+  later();
+}
+let preMute = 0.8;
+function toggleMute() { if (S.settings.volume > 0) { preMute = S.settings.volume; setVol(0); } else setVol(preMute || 0.8); }
+
+function buildFoot() {
+  const btn = (n, title, fn, cls, f) => { const b = ibtn(n, title, fn, cls, f); return b; };
+  ui.cover = h('div', { class: 'pcover' });
+  ui.title = h('b', null, 'Ничего не играет');
+  ui.artist = h('span', null, 'Выбери трек в медиатеке');
+  ui.like = h('button', { class: 'ib like', title: 'В любимые (L)', onclick: () => { if (curPath()) toggleLike(curPath()); }, html: ico('heart') });
+  ui.shuf = btn('shuffle', 'Перемешать', () => { S.settings.shuffle = !S.settings.shuffle; later(); syncModes(); });
+  ui.rep = btn('repeat', 'Повтор: выкл, все, один', () => { const o = ['off', 'all', 'one']; S.settings.repeat = o[(o.indexOf(S.settings.repeat) + 1) % 3]; later(); syncModes(); });
+  ui.play = h('button', { class: 'play', title: 'Пауза / играть (Пробел)', onclick: toggle });
+  ui.seek = h('input', { type: 'range', class: 'range', min: 0, max: 1, step: 0.1, value: 0, 'aria-label': 'Перемотка' });
+  ui.seek.oninput = () => { P.drag = true; ui.tcur.textContent = fmt(ui.seek.value); fill(ui.seek); };
+  ui.seek.onchange = async () => { await inv('seek', { position: parseFloat(ui.seek.value) }); P.drag = false; };
+  ui.tcur = h('span', null, '0:00');
+  ui.tdur = h('span', { class: 'tdur', title: 'Показать остаток', onclick: () => { remain = !remain; } }, '0:00');
+  ui.vol = h('input', { type: 'range', class: 'range', min: 0, max: 1, step: 0.01, value: S.settings.volume, 'aria-label': 'Громкость' });
+  ui.vol.oninput = () => setVol(parseFloat(ui.vol.value));
+  ui.mute = h('button', { class: 'ib', title: 'Без звука (M)', onclick: toggleMute, html: ico('vol') });
+  ui.sleep = btn('timer', 'Таймер сна', (e) => sleepPop(e.currentTarget));
+  ui.ab = btn('ab', 'Повтор отрезка A-B', () => {
+    if (P.i < 0) return;
+    if (ab.a === null) { ab.a = P.pos; toast('Точка A: ' + fmt(ab.a)); }
+    else if (ab.b === null) { if (P.pos <= ab.a + 1) { toast('Точка B должна быть позже A'); return; } ab.b = P.pos; toast('Повтор ' + fmt(ab.a) + ' - ' + fmt(ab.b)); }
+    else { ab = { a: null, b: null }; toast('Повтор A-B выключен'); }
+    ui.ab.classList.toggle('act', ab.a !== null);
+  });
+  ui.strip = h('div', { class: 'strip', hidden: true, onclick: (e) => queuePop(e.currentTarget) });
+  ui.sfrom = h('span', { class: 'sf' }, '');
+  ui.sav = h('div', { class: 'stack' });
+  ui.sq = h('span', { class: 'sq' }, '');
+  ui.strip.append(icon('deck'), ui.sfrom, ui.sav, ui.sq);
+  const left = h('div', { class: 'pl' }, ui.cover, h('div', { class: 'pmeta' }, ui.title, ui.artist), ui.like);
+  const mid = h('div', { class: 'pm' },
+    h('div', { class: 'pc' }, ui.shuf, btn('prev', 'Предыдущий (P)', prev, '', true), ui.play, btn('next', 'Следующий (N)', () => next(false), '', true), ui.rep),
+    h('div', { class: 'seekrow' }, ui.tcur, ui.seek, ui.tdur));
+  const right = h('div', { class: 'pr' },
+    ui.ab,
+    btn('back10', 'Назад на 10 секунд', () => inv('seek', { position: Math.max(P.pos - 10, 0) })),
+    btn('fwd10', 'Вперёд на 10 секунд', () => inv('seek', { position: P.dur > 0 ? Math.min(P.pos + 10, P.dur) : P.pos + 10 })),
+    btn('queue', 'Очередь (Q)', (e) => queuePop(e.currentTarget)),
+    ui.sleep,
+    btn('eq', 'Быстрый эквалайзер', (e) => eqPop(e.currentTarget)),
+    btn('pladd', 'Добавить в плейлист', () => { if (curPath()) pickPlaylist(curPath()); }),
+    ui.mute, ui.vol);
+  $('#foot').append(h('div', { class: 'player' }, left, mid, right), ui.strip);
+  fill(ui.vol);
+  syncModes();
+  syncPlayer();
+}
+function syncModes() {
+  ui.shuf.classList.toggle('act', S.settings.shuffle);
+  ui.rep.classList.toggle('act', S.settings.repeat !== 'off');
+  ui.rep.innerHTML = ico('repeat') + (S.settings.repeat === 'one' ? '<b class="badge-n">1</b>' : '');
+}
+function syncPlayer() {
+  const t = cur();
+  ui.title.textContent = t ? t.title : 'Ничего не играет';
+  ui.artist.textContent = t ? t.artist || UNK : 'Выбери трек в медиатеке';
+  if (t) paint(ui.cover, t.path); else ui.cover.style.backgroundImage = '';
+  ui.like.classList.toggle('on', !!t && S.likes.includes(t.path));
+  ui.play.innerHTML = ico(P.playing ? 'pause' : 'play', true);
+  document.body.classList.toggle('paused', !P.playing);
+  ui.strip.hidden = !t;
+  if (t) {
+    ui.sfrom.textContent = P.from ? 'Играет из «' + P.from + '»' : 'Играет сейчас';
+    ui.sq.textContent = Math.max(0, P.queue.length - P.i - 1) + ' в очереди';
+    const m = tmap();
+    ui.sav.replaceChildren(...P.queue.slice(P.i, P.i + 3).map((p) => lazy(h('div', { class: 'av' }), m.has(p) ? p : null)));
+  }
+  drawTabs();
+}
+
+async function playList(paths, i, from) { P.queue = paths; P.from = from || ''; await playAt(i); }
 async function playAt(i) {
-  if (i < 0 || i >= queue.length) return;
-  index = i;
-  ended = false;
-  const path = queue[i];
-  await invoke('play', { path });
+  if (i < 0 || i >= P.queue.length) return;
+  P.i = i;
+  P.ended = false;
+  ab = { a: null, b: null };
+  ui.ab.classList.remove('act');
+  const path = P.queue[i];
+  await inv('play', { path });
   S.history = [path, ...S.history.filter((p) => p !== path)].slice(0, 100);
   S.plays[path] = (S.plays[path] || 0) + 1;
-  saveSoon();
-  const t = curTrack();
-  $('#dtitle').textContent = t ? t.title : baseName(path);
-  $('#dartist').textContent = t ? (t.artist || UNK) : '';
-  playing = true;
-  setPlayIcon();
-  updateDockLike();
-  coverFor(path, $('#dcover'));
-  coverFor(path, $('#ambient'));
-  if (view.name === 'now') render();
-  else document.querySelectorAll('.trow').forEach((r) => r.classList.toggle('on', r.dataset.path === path));
+  later();
+  P.playing = true;
+  P.pos = 0;
+  P.dur = (cur() && cur().duration) || 0;
+  syncPlayer();
+  if (view.name === 'home') render(true); else markCur();
 }
 function next(auto) {
-  if (!queue.length) return;
-  if (S.settings.shuffle && queue.length > 1) {
-    let j = index;
-    while (j === index) j = Math.floor(Math.random() * queue.length);
+  if (!P.queue.length) return;
+  if (sleepEnd && auto) { sleepEnd = false; drawSleep(); P.playing = false; syncPlayer(); toast('Таймер сна: музыка остановлена'); return; }
+  if (S.settings.shuffle && P.queue.length > 1) {
+    let j = P.i;
+    while (j === P.i) j = Math.floor(Math.random() * P.queue.length);
     return playAt(j);
   }
-  const i = index + 1;
-  if (i >= queue.length) {
-    if (auto && S.settings.repeat === 'off') { playing = false; setPlayIcon(); return; }
+  const i = P.i + 1;
+  if (i >= P.queue.length) {
+    if (auto && S.settings.repeat === 'off') { P.playing = false; syncPlayer(); return; }
     return playAt(0);
   }
   return playAt(i);
 }
 function prev() {
-  if (!queue.length) return;
-  if (lastPos > 3) return invoke('seek', { position: 0 });
-  return playAt((index - 1 + queue.length) % queue.length);
+  if (!P.queue.length) return;
+  if (P.pos > 3) return inv('seek', { position: 0 });
+  return playAt((P.i - 1 + P.queue.length) % P.queue.length);
 }
 async function toggle() {
-  if (index < 0) return;
-  if (playing) { await invoke('pause'); playing = false; } else { await invoke('resume'); playing = true; }
-  setPlayIcon();
+  if (P.i < 0) return;
+  if (P.playing) { await inv('pause'); P.playing = false; } else { await inv('resume'); P.playing = true; }
+  syncPlayer();
 }
-const setP = (inp) => { const mx = parseFloat(inp.max) || 1; inp.style.setProperty('--p', (parseFloat(inp.value) / mx) * 100 + '%'); };
 
 setInterval(async () => {
-  if (index < 0) return;
-  let st;
-  try { st = await invoke('get_status'); } catch (e) { return; }
-  if (st.error) { $('#dtitle').textContent = 'Ошибка: ' + st.error; return; }
-  lastPos = st.position;
-  lastDur = st.duration;
-  $('#tdur').textContent = fmt(st.duration);
-  const sk = $('#seek');
-  sk.max = st.duration || 1;
-  if (!dragging) { sk.value = st.position; $('#tcur').textContent = fmt(st.position); setP(sk); }
-  if (st.finished && !ended) {
-    ended = true;
-    if (S.settings.repeat === 'one') playAt(index); else next(true);
-  }
+  if (P.i < 0) return;
+  let s;
+  try { s = await inv('get_status'); } catch (e) { return; }
+  if (s.error) { ui.title.textContent = 'Ошибка: ' + s.error; return; }
+  P.pos = s.position;
+  P.dur = s.duration > 0 ? s.duration : (cur() && cur().duration) || 0;
+  ui.seek.max = P.dur || 1;
+  if (!P.drag) { ui.seek.value = P.pos; ui.tcur.textContent = fmt(P.pos); fill(ui.seek); }
+  ui.tdur.textContent = remain && P.dur > 0 ? '-' + fmt(Math.max(0, P.dur - P.pos)) : fmt(P.dur);
+  const ln = document.querySelector('.row.cur .ln, .prow.cur .ln');
+  if (ln && P.dur > 0) ln.style.width = (P.pos / P.dur) * 100 + '%';
+  if (ab.a !== null && ab.b !== null && P.playing && P.pos >= ab.b) inv('seek', { position: ab.a });
+  if (s.finished && !P.ended) { P.ended = true; if (S.settings.repeat === 'one') playAt(P.i); else next(true); }
 }, 250);
-
-const dayKey = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-let lastTick = Date.now();
-let ticks = 0;
 setInterval(() => {
-  const now = Date.now();
-  const dt = Math.min((now - lastTick) / 1000, 2);
-  lastTick = now;
-  if (!playing || index < 0) return;
-  const p = queue[index];
-  if (!p) return;
-  S.listen[p] = (S.listen[p] || 0) + dt;
-  const d = new Date();
-  S.hours[d.getHours()] += dt;
-  const k = dayKey(d);
-  S.days[k] = (S.days[k] || 0) + dt;
-  ticks++;
-  if (ticks % 30 === 0) save();
+  if (sleepAt && Date.now() >= sleepAt) { sleepAt = 0; inv('pause'); P.playing = false; syncPlayer(); toast('Таймер сна: музыка остановлена'); }
+  drawSleep();
 }, 1000);
 
-function listCard(title, rows) {
-  const card = el('div', 'echo-card');
-  card.append(el('h3', null, title));
-  if (!rows.length) card.append(el('p', 'muted', 'Пока нет данных.'));
-  rows.forEach((r, i) => {
-    const row = el('div', 'echo-row' + (r.click ? ' click' : ''));
-    const mid = el('div');
-    mid.append(el('b', null, r.name));
-    if (r.sub) mid.append(el('span', 's', r.sub));
-    row.append(el('span', 'n', String(i + 1)), mid, el('span', 'v', r.val));
-    if (r.click) row.onclick = r.click;
-    card.append(row);
-  });
-  return card;
-}
-function rEcho(c) {
-  const m = tmap();
-  const tracks = [];
-  const artists = new Map();
-  const albums = new Map();
-  let total = 0;
-  for (const [p, sec] of Object.entries(S.listen)) {
-    total += sec;
-    const t = m.get(p);
-    if (!t) continue;
-    tracks.push({ t, sec });
-    artists.set(t.artist || UNK, (artists.get(t.artist || UNK) || 0) + sec);
-    if (t.album) albums.set(t.album, (albums.get(t.album) || 0) + sec);
-  }
-  const top = (mp) => [...mp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
-  tracks.sort((a, b) => b.sec - a.sec);
-  const topT = tracks.slice(0, 5);
-  const topA = top(artists);
-  let peak = 0;
-  S.hours.forEach((v, i) => { if (v > S.hours[peak]) peak = i; });
-  const activeDays = Object.values(S.days).filter((v) => v > 60).length;
-  let streak = 0;
-  const d = new Date();
-  if (!(S.days[dayKey(d)] > 0)) d.setDate(d.getDate() - 1);
-  while (S.days[dayKey(d)] > 0) { streak++; d.setDate(d.getDate() - 1); }
-  const summary = () => 'Моё Эхо в Lane Fork: ' + fmtDur(total) + ' музыки, треков: ' + tracks.length + ', активных дней: ' + activeDays + (topA[0] ? ', главный исполнитель: ' + topA[0][0] : '') + (topT[0] ? ', главный трек: ' + topT[0].t.title : '') + '.';
-  c.append(topbar('Эхо', 'Твоя статистика прослушивания', [btn('Копировать итоги', () => { navigator.clipboard.writeText(summary()).then(() => notice('Итоги скопированы')).catch(() => notice('Не удалось скопировать')); }, 'btn ghost')]));
-  if (total < 60) { c.append(el('p', 'muted', 'Пока мало данных. Слушай музыку, и здесь появятся твои итоги.')); return; }
-  const hero = el('div', 'echo-hero');
-  hero.append(el('small', null, 'Ты слушал'), el('h1', null, fmtDur(total)), el('p', null, 'Треков: ' + tracks.length + ' · Активных дней: ' + activeDays));
-  c.append(hero);
-  const grid = el('div', 'echo-grid');
-  grid.append(
-    listCard('Топ треков', topT.map((x) => ({ name: x.t.title, sub: x.t.artist, val: fmtDur(x.sec), click: () => playList([x.t.path], 0) }))),
-    listCard('Топ исполнителей', topA.map(([n, s]) => ({ name: n, val: fmtDur(s) }))),
-    listCard('Топ альбомов', top(albums).map(([n, s]) => ({ name: n, val: fmtDur(s) })))
-  );
-  const when = el('div', 'echo-card');
-  when.append(el('h3', null, 'Когда ты слушаешь'));
-  const bars = el('div', 'bars');
-  const mx = Math.max(...S.hours, 1);
-  S.hours.forEach((v, i) => { const b = el('i'); b.style.height = Math.max(2, (v / mx) * 100) + '%'; b.title = i + ':00'; bars.append(b); });
-  when.append(bars, el('p', 'muted', 'Пик: ' + String(peak).padStart(2, '0') + ':00. Слева полночь, справа 23:00.'));
-  const st = el('div', 'echo-card');
-  st.append(el('h3', null, 'Серия'), el('div', 'bigstat', streak + ' дн.'), el('p', 'muted', 'слушаешь музыку подряд'));
-  grid.append(when, st);
-  c.append(grid);
-}
-
-function setAccent(a) {
-  const p = PAL.find((x) => x[0] === a) || PAL[0];
-  const r = document.documentElement.style;
-  r.setProperty('--accent', p[0]);
-  r.setProperty('--accent2', p[1]);
-  S.settings.accent = p[0];
-}
-function switchRow(label, get, set) {
-  const r = el('div', 'srow');
-  r.append(el('span', null, label));
-  const b = el('button', 'switch');
-  const upd = () => b.classList.toggle('on', get());
-  upd();
-  b.onclick = () => { set(!get()); upd(); };
-  r.append(b);
-  return r;
-}
-const applyEq = () => { const e = S.settings.eq || [0, 0, 0]; invoke('set_eq', { low: e[0], mid: e[1], high: e[2] }); };
-const PRESETS = { 'Плоский': [0, 0, 0], 'Бас+': [6, 0, -1], 'Вокал': [-2, 4, 2], 'Яркий': [-1, 1, 6] };
-const REPO = 'iqkrisssss/lane-fork-windows';
-async function currentVersion() { try { return await T.app.getVersion(); } catch (e) { return '0.1.0'; } }
-const newer = (a, b) => { const pa = a.split('.').map(Number); const pb = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return true; if ((pa[i] || 0) < (pb[i] || 0)) return false; } return false; };
-async function checkUpdate(manual) {
-  try {
-    const r = await fetch('https://api.github.com/repos/' + REPO + '/releases/latest');
-    if (!r.ok) { if (manual) notice('Релизов пока нет'); return null; }
-    const j = await r.json();
-    const raw = j.tag_name || '';
-    const tag = raw.startsWith('v') ? raw.slice(1) : raw;
-    const v = await currentVersion();
-    if (tag && newer(tag, v)) { notice('Доступна версия ' + tag); return { tag, url: j.html_url }; }
-    if (manual) notice('У вас последняя версия ' + v);
-  } catch (e) { if (manual) notice('Не удалось проверить обновления'); }
-  return null;
-}
-
-function rSettings(c) {
-  c.append(topbar('Настройки'));
-  c.append(el('h3', null, 'Цвет акцента'));
-  const sw = el('div', 'swatches');
-  PAL.forEach(([a, b]) => {
-    const s = el('button', 'sw' + (S.settings.accent === a ? ' on' : ''));
-    s.style.background = 'linear-gradient(135deg,' + a + ',' + b + ')';
-    s.onclick = () => { setAccent(a); saveSoon(); render(); };
-    sw.append(s);
-  });
-  c.append(sw);
-  c.append(el('h3', null, 'Оформление'));
-  c.append(switchRow('3D-фон, реагирующий на музыку', () => S.settings.fx !== false, (v) => { S.settings.fx = v; saveSoon(); }));
-
-  c.append(el('h3', null, 'Эквалайзер'));
-  if (!S.settings.eq) S.settings.eq = [0, 0, 0];
-  const e = S.settings.eq;
-  ['Басы', 'Середина', 'Верха'].forEach((n, i) => {
-    const row = el('div', 'eqrow');
-    const sl = el('input');
-    sl.type = 'range';
-    sl.min = -12;
-    sl.max = 12;
-    sl.step = 1;
-    sl.value = e[i];
-    const upd = () => sl.style.setProperty('--p', ((e[i] + 12) / 24) * 100 + '%');
-    upd();
-    const val = el('b', null, e[i] + ' дБ');
-    sl.oninput = () => { e[i] = parseFloat(sl.value); val.textContent = e[i] + ' дБ'; upd(); applyEq(); saveSoon(); };
-    row.append(el('span', null, n), sl, val);
-    c.append(row);
-  });
-  const pr = el('div', 'acts');
-  Object.entries(PRESETS).forEach(([n, v]) => pr.append(btn(n, () => { S.settings.eq = v.slice(); applyEq(); saveSoon(); render(); })));
-  c.append(pr);
-
-  c.append(el('h3', null, 'Папки библиотеки'));
-  if (!S.folders.length) c.append(el('p', 'muted', 'Папок пока нет.'));
-  S.folders.forEach((fo) => {
-    const r = el('div', 'frow');
-    r.append(el('span', null, fo), btn('Убрать', () => {
-      S.folders = S.folders.filter((x) => x !== fo);
-      setTracks(S.tracks.filter((t) => !t.path.startsWith(fo)));
-      save();
-      render();
-    }));
-    c.append(r);
-  });
-
-  c.append(el('h3', null, 'Windows'));
-  const auto = el('div', 'srow');
-  auto.append(el('span', null, 'Запускать вместе с Windows'));
-  const ab = el('button', 'switch');
-  const refresh = async () => { try { ab.classList.toggle('on', await T.autostart.isEnabled()); } catch (err) { ab.disabled = true; } };
-  ab.onclick = async () => { try { if (await T.autostart.isEnabled()) await T.autostart.disable(); else await T.autostart.enable(); } catch (err) { notice('Автозапуск: ' + err); } refresh(); };
-  refresh();
-  auto.append(ab);
-  c.append(auto);
-  c.append(switchRow('Крестик сворачивает в трей', () => !!S.settings.tray, (v) => { S.settings.tray = v; invoke('set_close_to_tray', { on: v }); saveSoon(); }));
-
-  c.append(el('h3', null, 'Обновления'));
-  const info = el('p', 'muted', '');
-  currentVersion().then((v) => { info.textContent = 'Текущая версия: ' + v; });
-  const ur = el('div', 'acts');
-  ur.append(btn('Проверить обновления', async () => {
-    const u = await checkUpdate(true);
-    if (!u) return;
-    info.textContent = 'Новая версия ' + u.tag + ': ' + u.url;
-    ur.append(btn('Скопировать ссылку', () => { navigator.clipboard.writeText(u.url).then(() => notice('Ссылка скопирована')); }));
-  }));
-  c.append(info, ur);
-
-  c.append(el('h3', null, 'История'));
-  c.append(btn('Очистить историю и статистику', () => {
-    S.history = [];
-    S.plays = {};
-    S.listen = {};
-    S.hours = new Array(24).fill(0);
-    S.days = {};
-    S.shist = [];
-    save();
-    notice('История очищена');
-  }));
-  c.append(el('h3', null, 'Горячие клавиши'));
-  c.append(el('p', 'muted', 'Пробел — пауза, N — следующий, P — предыдущий, стрелки влево и вправо — перемотка на 5 секунд. Медиа-клавиши клавиатуры работают и в свёрнутом виде.'));
-}
-
-function buildChrome() {
-  const rail = $('#rail');
-  const brand = el('div', 'brand');
-  brand.innerHTML = '<i></i><i></i><i></i>';
-  rail.append(brand);
-  [['home', 'Главная'], ['search', 'Поиск'], ['library', 'Медиатека'], ['echo', 'Эхо'], ['settings', 'Настройки']].forEach(([v, t]) => {
-    const b = el('button', 'rbtn');
-    b.dataset.v = v;
-    b.title = t;
-    b.innerHTML = icon(v);
-    b.onclick = () => go(v);
-    if (v === 'settings') b.style.marginTop = 'auto';
-    rail.append(b);
-  });
-  $('#dlike').innerHTML = icon('heart');
-  $('#bshuffle').innerHTML = icon('shuffle');
-  $('#bprev').innerHTML = icon('prev', 'fill');
-  $('#bnext').innerHTML = icon('next', 'fill');
-  setPlayIcon();
-  updateModes();
-  $('#bplay').onclick = toggle;
-  $('#bnext').onclick = () => next(false);
-  $('#bprev').onclick = () => prev();
-  $('#bshuffle').onclick = () => { S.settings.shuffle = !S.settings.shuffle; updateModes(); saveSoon(); };
-  $('#brepeat').onclick = () => { const o = ['off', 'all', 'one']; S.settings.repeat = o[(o.indexOf(S.settings.repeat) + 1) % 3]; updateModes(); saveSoon(); };
-  $('#dlike').onclick = (e) => { e.stopPropagation(); if (curPath()) toggleLike(curPath()); };
-  $('#dockinfo').onclick = () => { view = { name: 'now' }; render(); };
-  const vol = $('#vol');
-  vol.oninput = () => { const v = parseFloat(vol.value); S.settings.volume = v; invoke('set_volume', { value: v }); setP(vol); saveSoon(); };
-  const sk = $('#seek');
-  sk.addEventListener('pointerdown', () => { dragging = true; });
-  sk.addEventListener('input', () => { $('#tcur').textContent = fmt(sk.value); setP(sk); });
-  sk.addEventListener('change', async () => { await invoke('seek', { position: parseFloat(sk.value) }); dragging = false; sk.blur(); });
-}
-
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.key === 'Escape') { closePop(); return; }
+  const k = e.key.toLowerCase();
+  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navGo(-1); return; }
+  if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navGo(1); return; }
+  if (e.ctrlKey && k === 'w') { e.preventDefault(); closeTab(activeKey); return; }
+  if (e.ctrlKey && (k === 'k' || k === 't')) { e.preventDefault(); query = ''; show({ name: 'search' }); return; }
+  if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey) return;
   if (e.target.blur) e.target.blur();
   if (e.code === 'Space') { e.preventDefault(); toggle(); }
-  else if (e.code === 'ArrowRight') invoke('seek', { position: Math.min(lastPos + 5, lastDur) });
-  else if (e.code === 'ArrowLeft') invoke('seek', { position: Math.max(lastPos - 5, 0) });
-  else if (e.key === 'n' || e.key === 'N') next(false);
-  else if (e.key === 'p' || e.key === 'P') prev();
+  else if (e.key === 'ArrowRight') inv('seek', { position: P.dur > 0 ? Math.min(P.pos + 5, P.dur) : P.pos + 5 });
+  else if (e.key === 'ArrowLeft') inv('seek', { position: Math.max(P.pos - 5, 0) });
+  else if (e.key === 'ArrowUp') { e.preventDefault(); setVol(S.settings.volume + 0.05); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); setVol(S.settings.volume - 0.05); }
+  else if (k === 'n') next(false);
+  else if (k === 'p') prev();
+  else if (k === 'm') toggleMute();
+  else if (k === 'l' && curPath()) toggleLike(curPath());
+  else if (k === 'q') queuePop($('.pr .ib:nth-child(4)'));
+  else if (e.key === '/') { e.preventDefault(); show({ name: 'search' }); }
 });
 
-function initWindows() {
-  const keys = { MediaPlayPause: () => toggle(), MediaNextTrack: () => next(false), MediaPrevTrack: () => prev() };
+function buildTop() {
+  const logo = h('div', { class: 'logo', title: 'DAWINE', onclick: () => show({ name: 'home' }), html: '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="24" fill="#1ed760"/><path d="M17 13.5v21M17 13.5h5.5a10.5 10.5 0 0 1 0 21H17" fill="none" stroke="#06140b" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 20.5v7" stroke="#06140b" stroke-width="3.4" stroke-linecap="round"/></svg>' });
+  const back = ibtn('back', 'Назад (Alt+←)', () => navGo(-1));
+  back.id = 'back';
+  const fwd = ibtn('fwd', 'Вперёд (Alt+→)', () => navGo(1));
+  fwd.id = 'fwd';
+  $('#top').append(logo, h('div', { class: 'navb' }, back, fwd), h('div', { class: 'tabs', id: 'tabs' }));
+  const rail = $('#rail');
+  rail.append(h('button', { class: 'rb', title: 'Профиль и настройки', 'aria-label': 'Настройки', onclick: () => show({ name: 'settings' }) }, h('span', { class: 'ava' }, 'D')));
+  [['search', 'search', 'Поиск (Ctrl+K)'], ['home', 'disc', 'Главная'], ['library', 'deck', 'Медиатека'], ['artists', 'mic', 'Исполнители'], ['playlists', 'note', 'Плейлисты']].forEach(([v, ic, t]) => {
+    rail.append(h('button', { class: 'rb', 'data-v': v, title: t, 'aria-label': t, onclick: () => { if (v === 'search') query = ''; show({ name: v }); }, html: ico(ic) }));
+  });
+}
+
+(async () => {
+  try {
+    const L = JSON.parse(await inv('load_state'));
+    Object.assign(S, L);
+    S.settings = { volume: 0.8, shuffle: false, repeat: 'off', eq: [0, 0, 0], tray: false, ...(L.settings || {}) };
+  } catch (e) {}
+  ['tracks', 'folders', 'playlists', 'likes', 'history'].forEach((k) => { if (!Array.isArray(S[k])) S[k] = []; });
+  ['plays', 'coverUrl'].forEach((k) => { if (!S[k] || typeof S[k] !== 'object') S[k] = {}; });
+  if (!Array.isArray(S.settings.eq)) S.settings.eq = [0, 0, 0];
+  tcache = null;
+  document.title = 'DAWINE';
+  try { T.window.getCurrentWindow().setTitle('DAWINE').catch(() => {}); } catch (e) {}
+  buildTop();
+  buildFoot();
+  ui.mute.innerHTML = ico(S.settings.volume > 0 ? 'vol' : 'mute');
+  inv('set_volume', { value: S.settings.volume });
+  applyEq();
+  inv('set_close_to_tray', { on: !!S.settings.tray });
   if (T.globalShortcut) {
-    Object.entries(keys).forEach(([k, fn]) => {
+    Object.entries({ MediaPlayPause: () => toggle(), MediaNextTrack: () => next(false), MediaPrevTrack: () => prev() }).forEach(([k, fn]) => {
       T.globalShortcut.register(k, (ev) => { if (!ev || !ev.state || ev.state === 'Pressed') fn(); }).catch(() => {});
     });
   }
@@ -948,36 +930,5 @@ function initWindows() {
       else if (ev.payload === 'prev') prev();
     });
   }
-  invoke('set_close_to_tray', { on: !!S.settings.tray });
-}
-
-(async () => {
-  try {
-    const L = JSON.parse(await invoke('load_state'));
-    Object.assign(S, L);
-    S.settings = { ...DEF, ...(L.settings || {}) };
-  } catch (e) {}
-  S.tracks = S.tracks || [];
-  tcache = null;
-  S.playlists = S.playlists || [];
-  S.folders = S.folders || [];
-  S.history = S.history || [];
-  S.plays = S.plays || {};
-  S.listen = S.listen || {};
-  S.hours = S.hours && S.hours.length === 24 ? S.hours : new Array(24).fill(0);
-  S.days = S.days || {};
-  S.likes = S.likes || [];
-  S.shist = S.shist || [];
-  S.coverUrl = S.coverUrl || {};
-  setAccent(S.settings.accent);
-  const vol = $('#vol');
-  vol.value = S.settings.volume;
-  buildChrome();
-  setP(vol);
-  setP($('#seek'));
-  invoke('set_volume', { value: S.settings.volume });
-  applyEq();
-  initWindows();
   render();
-  setTimeout(() => checkUpdate(false), 5000);
 })();

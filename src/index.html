@@ -5,41 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DAWINE</title>
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="extra.css" />
-  <link rel="stylesheet" href="dawine.css" />
 </head>
 <body>
-  <div id="ambient"></div>
-  <div class="shell">
+  <div id="bg"></div>
+  <div class="app">
+    <header id="top"></header>
     <nav id="rail"></nav>
     <main id="view"></main>
-  </div>
-  <div id="dock">
-    <div class="dleft" id="dockinfo">
-      <div id="dcover"></div>
-      <div class="dtext"><b id="dtitle">Ничего не играет</b><span id="dartist">Выбери трек в медиатеке</span></div>
-      <button id="dlike" class="ibtn like"></button>
-    </div>
-    <div class="dmid">
-      <div class="dctl">
-        <button id="bshuffle" class="ibtn mode"></button>
-        <button id="bprev" class="ibtn"></button>
-        <button id="bplay" class="play"></button>
-        <button id="bnext" class="ibtn"></button>
-        <button id="brepeat" class="ibtn mode"></button>
-      </div>
-      <div class="dseek">
-        <span id="tcur">0:00</span>
-        <input id="seek" type="range" min="0" max="1" step="0.1" value="0" />
-        <span id="tdur">0:00</span>
-      </div>
-    </div>
-    <div class="dright"><input id="vol" type="range" min="0" max="1" step="0.01" value="0.8" /></div>
+    <footer id="foot"></footer>
   </div>
   <div id="toast"></div>
   <script src="app.js"></script>
-  <script src="fx.js"></script>
-  <script src="extra.js"></script>
-  <script src="dawine.js"></script>
 </body>
 </html>
