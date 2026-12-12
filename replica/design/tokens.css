@@ -1,0 +1,20 @@
+:root{
+  --bg:#0b0b0b;
+  --surface:#181818;
+  --surface-2:#222;
+  --line:rgba(255,255,255,.1);
+  --text:#fff;
+  --mute:#a3a3a3;
+  --accent:#1ed760;
+  --rail:112px;
+  --top:92px;
+  --tab-h:58px;
+  --player-h:96px;
+  --strip-h:56px;
+  --radius-card:6px;
+  --radius-tab:14px;
+  --radius-pill:999px;
+  --cover-hero:240px;
+  --cover-tile:172px;
+  --font:'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif;
+}
