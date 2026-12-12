@@ -45,6 +45,180 @@ fn zero_levels(l: &Levels) {
     l.bass.store(0, Ordering::Relaxed);
 }
 
+#[derive(Default)]
+struct EqParams {
+    g: [AtomicU32; 3],
+}
+
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct BandState {
+    x1: f32,
+    x2: f32,
+    y1: f32,
+    y2: f32,
+}
+
+impl Biquad {
+    const FLAT: Biquad = Biquad { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
+
+    fn norm(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad {
+        Biquad { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+    }
+
+    fn low_shelf(fs: f32, f0: f32, db: f32) -> Biquad {
+        let a = 10f32.powf(db / 40.0);
+        let w = 2.0 * std::f32::consts::PI * f0 / fs;
+        let (s, c) = (w.sin(), w.cos());
+        let alpha = s / 2.0 * 2f32.sqrt();
+        let sa = 2.0 * a.sqrt() * alpha;
+        Biquad::norm(
+            a * ((a + 1.0) - (a - 1.0) * c + sa),
+            2.0 * a * ((a - 1.0) - (a + 1.0) * c),
+            a * ((a + 1.0) - (a - 1.0) * c - sa),
+            (a + 1.0) + (a - 1.0) * c + sa,
+            -2.0 * ((a - 1.0) + (a + 1.0) * c),
+            (a + 1.0) + (a - 1.0) * c - sa,
+        )
+    }
+
+    fn high_shelf(fs: f32, f0: f32, db: f32) -> Biquad {
+        let a = 10f32.powf(db / 40.0);
+        let w = 2.0 * std::f32::consts::PI * f0 / fs;
+        let (s, c) = (w.sin(), w.cos());
+        let alpha = s / 2.0 * 2f32.sqrt();
+        let sa = 2.0 * a.sqrt() * alpha;
+        Biquad::norm(
+            a * ((a + 1.0) + (a - 1.0) * c + sa),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
+            a * ((a + 1.0) + (a - 1.0) * c - sa),
+            (a + 1.0) - (a - 1.0) * c + sa,
+            2.0 * ((a - 1.0) - (a + 1.0) * c),
+            (a + 1.0) - (a - 1.0) * c - sa,
+        )
+    }
+
+    fn peak(fs: f32, f0: f32, db: f32, q: f32) -> Biquad {
+        let a = 10f32.powf(db / 40.0);
+        let w = 2.0 * std::f32::consts::PI * f0 / fs;
+        let (s, c) = (w.sin(), w.cos());
+        let alpha = s / (2.0 * q);
+        Biquad::norm(1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a)
+    }
+}
+
+fn make_coefs(fs: f32, g: [f32; 3]) -> [Biquad; 3] {
+    [
+        Biquad::low_shelf(fs, 120.0, g[0]),
+        Biquad::peak(fs, 1000.0, g[1], 0.8),
+        Biquad::high_shelf(fs, 8000.0, g[2]),
+    ]
+}
+
+struct Equalizer<S: Source<Item = f32>> {
+    inner: S,
+    params: Arc<EqParams>,
+    gains: [f32; 3],
+    coefs: [Biquad; 3],
+    st: Vec<[BandState; 3]>,
+    ch: usize,
+    idx: usize,
+    fs: f32,
+    tick: u32,
+    flat: bool,
+}
+
+impl<S: Source<Item = f32>> Equalizer<S> {
+    fn new(inner: S, params: Arc<EqParams>) -> Self {
+        let ch = (inner.channels() as usize).max(1);
+        let fs = inner.sample_rate() as f32;
+        let mut e = Equalizer {
+            inner,
+            params,
+            gains: [f32::NAN; 3],
+            coefs: [Biquad::FLAT; 3],
+            st: vec![[BandState::default(); 3]; ch],
+            ch,
+            idx: 0,
+            fs,
+            tick: 0,
+            flat: true,
+        };
+        e.refresh();
+        e
+    }
+
+    fn refresh(&mut self) {
+        let g = [
+            f32::from_bits(self.params.g[0].load(Ordering::Relaxed)),
+            f32::from_bits(self.params.g[1].load(Ordering::Relaxed)),
+            f32::from_bits(self.params.g[2].load(Ordering::Relaxed)),
+        ];
+        if g != self.gains {
+            self.gains = g;
+            self.coefs = make_coefs(self.fs, g);
+            self.flat = g.iter().all(|x| x.abs() < 0.05);
+        }
+    }
+}
+
+impl<S: Source<Item = f32>> Iterator for Equalizer<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let x = self.inner.next()?;
+        self.tick += 1;
+        if self.tick >= 1024 {
+            self.tick = 0;
+            self.refresh();
+        }
+        let c = self.idx;
+        self.idx = (self.idx + 1) % self.ch;
+        if self.flat {
+            return Some(x);
+        }
+        let mut y = x;
+        for b in 0..3 {
+            let k = self.coefs[b];
+            let s = &mut self.st[c][b];
+            let out = k.b0 * y + k.b1 * s.x1 + k.b2 * s.x2 - k.a1 * s.y1 - k.a2 * s.y2;
+            s.x2 = s.x1;
+            s.x1 = y;
+            s.y2 = s.y1;
+            s.y1 = out;
+            y = out;
+        }
+        Some(y.clamp(-1.0, 1.0))
+    }
+}
+
+impl<S: Source<Item = f32>> Source for Equalizer<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.idx = 0;
+        self.inner.try_seek(pos)
+    }
+}
+
 struct Tap<S: Source<Item = f32>> {
     inner: S,
     levels: Arc<Levels>,
@@ -103,6 +277,7 @@ struct Audio {
     tx: Mutex<mpsc::Sender<Cmd>>,
     status: Arc<Mutex<Status>>,
     levels: Arc<Levels>,
+    eq: Arc<EqParams>,
 }
 
 impl Audio {
@@ -121,7 +296,11 @@ fn set_error(status: &Arc<Mutex<Status>>, e: String) {
     st.playing = false;
 }
 
-fn spawn_audio(status: Arc<Mutex<Status>>, levels: Arc<Levels>) -> mpsc::Sender<Cmd> {
+fn spawn_audio(
+    status: Arc<Mutex<Status>>,
+    levels: Arc<Levels>,
+    eq: Arc<EqParams>,
+) -> mpsc::Sender<Cmd> {
     let (tx, rx) = mpsc::channel::<Cmd>();
     thread::spawn(move || {
         let (_stream, handle) = match OutputStream::try_default() {
@@ -149,7 +328,8 @@ fn spawn_audio(status: Arc<Mutex<Status>>, levels: Arc<Levels>) -> mpsc::Sender<
                             match Sink::try_new(&handle) {
                                 Ok(s) => {
                                     s.set_volume(volume);
-                                    s.append(Tap::new(dec.convert_samples::<f32>(), levels.clone()));
+                                    let eqd = Equalizer::new(dec.convert_samples::<f32>(), eq.clone());
+                                    s.append(Tap::new(eqd, levels.clone()));
                                     sink = Some(s);
                                     active = true;
                                     let mut st = status.lock().unwrap();
@@ -262,6 +442,14 @@ fn get_levels(a: State<Audio>) -> (f32, f32) {
 }
 
 #[tauri::command]
+fn set_eq(low: f32, mid: f32, high: f32, a: State<Audio>) {
+    let v = [low, mid, high];
+    for i in 0..3 {
+        a.eq.g[i].store(v[i].clamp(-12.0, 12.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
 fn set_close_to_tray(on: bool, t: State<TrayState>) {
     t.hide_on_close.store(on, Ordering::Relaxed);
 }
@@ -277,7 +465,8 @@ fn show_main(app: &tauri::AppHandle) {
 fn main() {
     let status = Arc::new(Mutex::new(Status::default()));
     let levels = Arc::new(Levels::default());
-    let tx = spawn_audio(status.clone(), levels.clone());
+    let eq = Arc::new(EqParams::default());
+    let tx = spawn_audio(status.clone(), levels.clone(), eq.clone());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -285,7 +474,7 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
-        .manage(Audio { tx: Mutex::new(tx), status, levels })
+        .manage(Audio { tx: Mutex::new(tx), status, levels, eq })
         .manage(TrayState { hide_on_close: AtomicBool::new(false) })
         .setup(|app| {
             let show = MenuItem::with_id(app, "show", "Открыть", true, None::<&str>)?;
@@ -336,6 +525,7 @@ fn main() {
             seek,
             get_status,
             get_levels,
+            set_eq,
             set_close_to_tray,
             library::scan_folder,
             library::get_cover,
