@@ -8,27 +8,33 @@
 </head>
 <body>
   <div class="bg"></div>
+  <div id="ambient"></div>
   <div class="app">
     <aside>
       <div class="logo">Lane Fork</div>
       <nav>
+        <button data-v="home">Главная</button>
+        <button data-v="search">Поиск</button>
         <button data-v="library">Библиотека</button>
         <button data-v="albums">Альбомы</button>
         <button data-v="playlists">Плейлисты</button>
+        <button data-v="settings">Настройки</button>
       </nav>
       <div id="notice"></div>
     </aside>
     <main id="content"></main>
   </div>
   <footer>
-    <div class="now">
+    <div class="now" id="nowbtn">
       <div id="ncover"></div>
       <div class="ntext"><b id="title">—</b><span id="artist"></span></div>
     </div>
     <div class="controls">
+      <button id="shuffle" class="mode" title="Перемешать">⇄</button>
       <button id="prev">⏮</button>
       <button id="toggle" class="main">▶</button>
       <button id="next">⏭</button>
+      <button id="repeat" class="mode" title="Повтор">↻</button>
     </div>
     <div class="seek">
       <span id="cur">0:00</span>
