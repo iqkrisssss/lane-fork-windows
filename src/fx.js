@@ -3,7 +3,7 @@
   cv.id = 'scene';
   document.getElementById('ambient').after(cv);
   const css = document.createElement('style');
-  css.textContent = '#scene{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;opacity:.65}.fxbtn{margin-top:auto;font-size:13px;padding:8px 10px}';
+  css.textContent = '#scene{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;opacity:.55}';
   document.head.append(css);
 
   const gl = cv.getContext('webgl', { alpha: true, antialias: false, premultipliedAlpha: true });
@@ -31,7 +31,7 @@ void main() {
   float z = q.z + 3.2;
   vec2 s = q.xy / z * 2.2;
   s.x /= aspect;
-  s += vec2(0.45, -0.1);
+  s += vec2(0.5, -0.15);
   gl_Position = vec4(s, 0.0, 1.0);
   gl_PointSize = (2.0 + 2.5 * r + bass * 3.0) * (3.0 / z) * res.y / 700.0;
   v = 0.35 + 0.65 * (q.z * 0.5 + 0.5);
@@ -94,7 +94,7 @@ void main() {
   let lvl = 0;
   let bass = 0;
   let last = 0;
-  let col = [0.6, 0.5, 1.0];
+  let col = [0.5, 0.85, 0.8];
 
   const frame = (ts) => {
     requestAnimationFrame(frame);
@@ -137,18 +137,6 @@ void main() {
       .finally(() => { busy = false; });
   }, 40);
 
-  const aside = document.querySelector('aside');
-  const tg = document.createElement('button');
-  tg.className = 'fxbtn';
-  const sync = () => { tg.textContent = '3D-фон: ' + (S.settings.fx !== false ? 'вкл' : 'выкл'); };
-  tg.onclick = () => {
-    S.settings.fx = S.settings.fx === false;
-    sync();
-    saveSoon();
-  };
-  aside.append(tg);
-  sync();
-
   setInterval(() => {
     const v = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
     const m = /^#([0-9a-f]{6})$/i.exec(v);
@@ -159,6 +147,5 @@ void main() {
       const b = (n & 255) / 255;
       col = [r * 0.75 + 0.25, g * 0.75 + 0.25, b * 0.75 + 0.25];
     }
-    sync();
   }, 500);
 })();
