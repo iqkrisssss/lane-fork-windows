@@ -11,6 +11,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
+lofty = "0.22"
+walkdir = "2"
+base64 = "0.22"
 
 [profile.release]
 opt-level = 3

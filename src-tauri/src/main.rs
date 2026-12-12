@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod library;
+
 use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Serialize;
 use std::fs::File;
@@ -181,7 +183,18 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Audio { tx: Mutex::new(tx), status })
         .invoke_handler(tauri::generate_handler![
-            play, pause, resume, stop, set_volume, seek, get_status
+            play,
+            pause,
+            resume,
+            stop,
+            set_volume,
+            seek,
+            get_status,
+            library::scan_folder,
+            library::get_cover,
+            library::load_state,
+            library::save_state,
+            library::read_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running app");

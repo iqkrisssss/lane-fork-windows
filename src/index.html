@@ -8,16 +8,23 @@
 </head>
 <body>
   <div class="bg"></div>
-  <main>
-    <header>
-      <h1>Lane Fork</h1>
-      <button id="add">Добавить файлы</button>
-    </header>
-    <ul id="list"></ul>
-    <p id="empty">Добавь музыку с компьютера, чтобы начать.</p>
-  </main>
+  <div class="app">
+    <aside>
+      <div class="logo">Lane Fork</div>
+      <nav>
+        <button data-v="library">Библиотека</button>
+        <button data-v="albums">Альбомы</button>
+        <button data-v="playlists">Плейлисты</button>
+      </nav>
+      <div id="notice"></div>
+    </aside>
+    <main id="content"></main>
+  </div>
   <footer>
-    <div class="now"><b id="title">—</b></div>
+    <div class="now">
+      <div id="ncover"></div>
+      <div class="ntext"><b id="title">—</b><span id="artist"></span></div>
+    </div>
     <div class="controls">
       <button id="prev">⏮</button>
       <button id="toggle" class="main">▶</button>
