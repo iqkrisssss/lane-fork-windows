@@ -7,12 +7,14 @@ use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Serialize;
 use std::fs::File;
 use std::io::BufReader;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tauri::State;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, State, WindowEvent};
 
 enum Cmd {
     Play(String),
@@ -107,6 +109,10 @@ impl Audio {
     fn send(&self, c: Cmd) {
         let _ = self.tx.lock().unwrap().send(c);
     }
+}
+
+struct TrayState {
+    hide_on_close: AtomicBool,
 }
 
 fn set_error(status: &Arc<Mutex<Status>>, e: String) {
@@ -255,13 +261,72 @@ fn get_levels(a: State<Audio>) -> (f32, f32) {
     )
 }
 
+#[tauri::command]
+fn set_close_to_tray(on: bool, t: State<TrayState>) {
+    t.hide_on_close.store(on, Ordering::Relaxed);
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 fn main() {
     let status = Arc::new(Mutex::new(Status::default()));
     let levels = Arc::new(Levels::default());
     let tx = spawn_audio(status.clone(), levels.clone());
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(Audio { tx: Mutex::new(tx), status, levels })
+        .manage(TrayState { hide_on_close: AtomicBool::new(false) })
+        .setup(|app| {
+            let show = MenuItem::with_id(app, "show", "Открыть", true, None::<&str>)?;
+            let toggle = MenuItem::with_id(app, "toggle", "Пауза / играть", true, None::<&str>)?;
+            let prev = MenuItem::with_id(app, "prev", "Предыдущий", true, None::<&str>)?;
+            let next = MenuItem::with_id(app, "next", "Следующий", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &toggle, &prev, &next, &quit])?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .menu(&menu)
+                .tooltip("Lane Fork")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main(app),
+                    "quit" => app.exit(0),
+                    id => {
+                        let _ = app.emit("tray-action", id.to_string());
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let t = window.state::<TrayState>();
+                if t.hide_on_close.load(Ordering::Relaxed) {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             play,
             pause,
@@ -271,6 +336,7 @@ fn main() {
             seek,
             get_status,
             get_levels,
+            set_close_to_tray,
             library::scan_folder,
             library::get_cover,
             library::load_state,
