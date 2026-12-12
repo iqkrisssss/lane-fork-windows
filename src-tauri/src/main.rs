@@ -529,6 +529,7 @@ fn main() {
             set_close_to_tray,
             library::scan_folder,
             library::get_cover,
+            library::online_cover,
             library::load_state,
             library::save_state,
             library::read_text

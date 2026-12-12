@@ -3,6 +3,7 @@ use lofty::prelude::*;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
@@ -76,6 +77,66 @@ pub fn get_cover(path: String) -> Option<String> {
         .map(|m| m.as_str().to_string())
         .unwrap_or_else(|| "image/jpeg".to_string());
     Some(format!("data:{};base64,{}", mime, STANDARD.encode(pic.data())))
+}
+
+fn enc(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
+            _ => o.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    o
+}
+
+fn get_json(url: &str) -> Option<serde_json::Value> {
+    let r = ureq::get(url)
+        .set("User-Agent", "LaneFork/0.1")
+        .timeout(Duration::from_secs(6))
+        .call()
+        .ok()?;
+    r.into_json().ok()
+}
+
+fn deezer_cover(q: &str) -> Option<String> {
+    let url = format!("https://api.deezer.com/search?q={}&limit=1", enc(q));
+    let j = get_json(&url)?;
+    let c = j["data"][0]["album"]["cover_xl"].as_str()?;
+    if c.is_empty() {
+        None
+    } else {
+        Some(c.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn online_cover(artist: String, title: String, album: String) -> Option<String> {
+    let _ = album;
+    tauri::async_runtime::spawn_blocking(move || {
+        let artist = artist.trim().to_string();
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return None;
+        }
+        if !artist.is_empty() {
+            let adv = format!("artist:\"{}\" track:\"{}\"", artist, title);
+            if let Some(c) = deezer_cover(&adv) {
+                return Some(c);
+            }
+        }
+        let plain = format!("{} {}", artist, title).trim().to_string();
+        if let Some(c) = deezer_cover(&plain) {
+            return Some(c);
+        }
+        let url = format!("https://itunes.apple.com/search?term={}&entity=song&limit=1", enc(&plain));
+        let j = get_json(&url)?;
+        let c = j["results"][0]["artworkUrl100"].as_str()?;
+        Some(c.replace("100x100", "600x600"))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn state_path(app: &AppHandle) -> Result<PathBuf, String> {
